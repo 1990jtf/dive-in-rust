@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>01 栈、堆与内存布局 · Rust 核心概念可视化</title>
+  <link rel="stylesheet" href="assets/common.css" />
+  <style>
+    .sim-grid {
+      display: grid;
+      grid-template-columns: 1.05fr 1fr 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 980px) {
+      .sim-grid { grid-template-columns: 1fr; }
+    }
+    .triplet-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .triplet-cell {
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      text-align: center;
+    }
+    .triplet-cell .k {
+      font-size: 11px;
+      color: var(--text-dim);
+      display: block;
+    }
+    .triplet-cell .v {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--stack);
+    }
+    .heap-bytes {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+    }
+    .byte-box {
+      min-width: 34px;
+      padding: 6px 6px;
+      text-align: center;
+      border-radius: 6px;
+      background: var(--heap-soft);
+      border: 1px solid var(--heap-border);
+      color: var(--heap);
+      font-weight: 700;
+      font-size: 12px;
+    }
+    .byte-box.empty-cap {
+      background: transparent;
+      border-style: dashed;
+      border-color: var(--border-strong);
+      color: var(--text-dim);
+      font-weight: 400;
+    }
+    .byte-box.freed-byte {
+      background: var(--danger-soft);
+      border-color: var(--danger-border);
+      color: var(--danger);
+      text-decoration: line-through;
+    }
+    .addr-tag {
+      font-size: 11px;
+      color: var(--text-dim);
+      background: var(--bg-code);
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+    }
+    .step-indicator {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      color: var(--text-muted);
+      margin-left: auto;
+    }
+    .inspector-box {
+      display: grid;
+      grid-template-columns: 1fr 1.2fr;
+      gap: 18px;
+      align-items: center;
+    }
+    @media (max-width: 820px) {
+      .inspector-box { grid-template-columns: 1fr; }
+    }
+    .size-pill {
+      display: inline-block;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--stack-soft);
+      color: var(--stack);
+      border: 1px solid var(--stack-border);
+    }
+  </style>
+</head>
+<body>
+  <div id="top-nav-mount"></div>
+
+  <main class="container">
+    <header class="page-header">
+      <div class="header-meta">
+        <span class="badge rust">CORE 01</span>
+        <span class="badge book">《Rust程序设计（第2版）》第 3 章 · 基本类型</span>
+        <span class="badge stack">告别 GC 的第一课</span>
+      </div>
+      <h1>栈、堆与内存布局：为什么 Rust 不需要垃圾回收？</h1>
+      <p class="subtitle">
+        写 JS/Node 时，我们几乎不需要关心变量存在栈还是堆里——V8 会把几乎所有对象丢进堆里，再派 GC 定时扫描回收。但在 Rust 中，<strong>数据的内存布局（Stack vs Heap）直接决定了所有权、性能与零停顿释放</strong>。
+      </p>
+    </header>
+
+    <section class="mental-bridge">
+      <div class="bridge-card js-side">
+        <div class="bridge-title">JS / V8 心智模型</div>
+        <p>
+          对象、数组、闭包和大多数字符串都分配在 <strong>V8 Heap</strong> 中，变量名只是指向堆对象的引用。你无法控制何时释放——必须等待 <strong>GC（Mark-Sweep / Scavenger）</strong> 扫描可达性并回收，高并发服务容易出现尾延迟毛刺。
+        </p>
+      </div>
+      <div class="bridge-card rust-side">
+        <div class="bridge-title">Rust 确定性内存模型</div>
+        <p>
+          <strong>编译期大小已知</strong>的值直接平铺在栈帧上（纳秒级移动栈指针）；<strong>动态长度数据</strong>（如 <code>String</code>、<code>Vec&lt;T&gt;</code>）在栈上只存一个 24 字节的“句柄结构体”，真正字节在堆上。作用域 <code>}</code> 结束瞬间，编译器自动插入 <code>drop()</code> 立即释放！
+        </p>
+      </div>
+    </section>
+
+    <!-- Interactive Playground 1 -->
+    <section class="section">
+      <h2 class="section-title">交互实验 1：单步追踪栈帧与堆内存（RAII 确定性释放）</h2>
+      <div class="panel">
+        <div class="controls">
+          <button class="btn" id="btn-prev">← 上一步</button>
+          <button class="btn primary" id="btn-next">下一步 →</button>
+          <button class="btn" id="btn-reset">↺ 重置</button>
+          <span class="step-indicator" id="step-label">Step 1 / 6</span>
+        </div>
+
+        <div class="sim-grid">
+          <div>
+            <div class="small muted" style="margin-bottom:8px; font-weight:600;">Rust 代码执行位置</div>
+            <div class="code-box" id="sim-code"></div>
+          </div>
+
+          <div class="mem-zone stack-zone">
+            <div class="mem-zone-header">
+              <span>Stack 栈帧 (main)</span>
+              <span>LIFO · 纳秒级</span>
+            </div>
+            <div id="stack-view"></div>
+          </div>
+
+          <div class="mem-zone heap-zone">
+            <div class="mem-zone-header">
+              <span>Heap 堆内存</span>
+              <span>动态分配 · 无 GC</span>
+            </div>
+            <div id="heap-view"></div>
+          </div>
+        </div>
+
+        <div class="callout rust" id="step-explain"></div>
+      </div>
+    </section>
+
+    <!-- Interactive Playground 2 -->
+    <section class="section">
+      <h2 class="section-title">交互实验 2：常见类型的内存透视镜（64位平台）</h2>
+      <div class="panel">
+        <p class="small muted" style="margin-top:0;">
+          前端同学学 Rust 最容易迷糊的就是 <code>String</code> 和 <code>&amp;str</code>、<code>Vec&lt;T&gt;</code> 和数组的区别。点击下方类型，直接看它在栈和堆里长什么样：
+        </p>
+        <div class="tab-group" id="type-tabs" style="margin-bottom:18px;">
+          <button class="tab-btn active" data-type="i32">i32 (标量)</button>
+          <button class="tab-btn" data-type="string">String (堆字符串)</button>
+          <button class="tab-btn" data-type="str">&amp;str (字符串切片)</button>
+          <button class="tab-btn" data-type="vec">Vec&lt;i32&gt; (动态数组)</button>
+          <button class="tab-btn" data-type="box">Box&lt;User&gt; (堆装箱)</button>
+        </div>
+
+        <div class="inspector-box" id="type-inspector"></div>
+      </div>
+    </section>
+
+    <!-- Comparison Table -->
+    <section class="section">
+      <h2 class="section-title">前端工程师速记对照表</h2>
+      <div class="panel" style="padding: 8px 16px;">
+        <table class="cmp-table">
+          <thead>
+            <tr>
+              <th>维度</th>
+              <th>JavaScript / Node.js</th>
+              <th>Rust</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>动态数组</strong></td>
+              <td><code>const arr = [1, 2, 3]</code>（堆上对象，可能混合类型，V8 隐藏类优化）</td>
+              <td><code>Vec&lt;i32&gt;</code>（栈上 24B <code>ptr/len/cap</code> + 堆上连续 <code>i32</code>，CPU 缓存极其友好）</td>
+            </tr>
+            <tr>
+              <td><strong>字符串</strong></td>
+              <td><code>"hello"</code> 统一为不可变 <code>string</code>（UTF-16，GC 管理）</td>
+              <td><code>String</code>（拥有堆内存、可增长）vs <code>&amp;str</code>（只读借用切片 16B <code>ptr/len</code>，UTF-8）</td>
+            </tr>
+            <tr>
+              <td><strong>内存回收时机</strong></td>
+              <td>不确定（堆满或空闲时触发 GC 扫描）</td>
+              <td><strong>100% 确定</strong>：所有者离开词法作用域 <code>}</code> 时自动调用 <code>Drop::drop</code></td>
+            </tr>
+            <tr>
+              <td><strong>对象嵌套</strong></td>
+              <td><code>{ user: { name: "a" } }</code> 嵌套指针跳转（Pointer Chasing）</td>
+              <td>默认<strong>值内联平铺</strong>在连续内存中，除非显式用 <code>Box&lt;T&gt;</code> 放到堆上</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="book-guide">
+      <h3>《Rust程序设计（第2版）》配套阅读指引</h3>
+      <ul>
+        <li><strong>必看章节</strong>：第 3 章（基本类型）重点看 <strong>3.3 指针类型（引用、Box）</strong>、<strong>3.4 数组、向量与切片</strong>、<strong>3.5 字符串类型</strong>。</li>
+        <li><strong>书里最精华的图</strong>：翻到第 3 章中 <code>Vec</code> 和 <code>&amp;[T]</code> 的内存布局示意图——记住“胖指针（Fat Pointer）= 地址 + 长度”这个概念，后面学 <code>&amp;str</code> 和 <code>dyn Trait</code> 全靠它！</li>
+      </ul>
+    </section>
+
+    <div id="footer-nav-mount"></div>
+  </main>
+
+  <script src="assets/common.js"></script>
+  <script>
+    RustViz.initPage("01");
+
+    // --- Playground 1: Step-by-step Stack & Heap Simulator ---
+    const CODE_LINES = [
+      `fn main() {`,
+      `    let count: i32 = 42;`,
+      `    {`,
+      `        let name = String::from("Rust");`,
+      `        let mut nums = vec![10, 20];`,
+      `        nums.push(30);`,
+      `    } // <-- 作用域结束：自动触发 Drop!`,
+      `    println!("count = {}", count);`,
+      `}`
+    ];
+
+    const STEPS = [
+      {
+        activeLine: 1,
+        stack: [
+          { name: "count", type: "i32", size: "4 bytes", body: `值直接存在栈上：<strong>42</strong>（无需堆分配）`, hi: true }
+        ],
+        heap: [],
+        explain: `<strong>Step 1：基本标量直接入栈。</strong> <code>count: i32</code> 大小在编译期固定为 4 字节，CPU 只需移动一下栈指针（~1 纳秒）即可完成分配，完全不碰堆内存。`
+      },
+      {
+        activeLine: 3,
+        stack: [
+          { name: "count", type: "i32", size: "4 bytes", body: `值：<strong>42</strong>` },
+          {
+            name: "name", type: "String", size: "24 bytes (栈句柄)", hi: true,
+            triplet: [
+              { k: "ptr", v: "0x7f10" },
+              { k: "len", v: "4" },
+              { k: "cap", v: "4" }
+            ]
+          }
+        ],
+        heap: [
+          { addr: "0x7f10", owner: "name", bytes: ["'R'", "'u'", "'s'", "'t'"], hi: true }
+        ],
+        explain: `<strong>Step 2：创建 <code>String</code>（栈上三元组 + 堆上字节）。</strong> 栈上只放 24 字节元数据 <code>(ptr, len, cap)</code>，真正的 UTF-8 字节 <code>R u s t</code> 在堆地址 <code>0x7f10</code> 上。这和 JS 字符串由 V8 堆统一托管并靠 GC 回收完全不同。`
+      },
+      {
+        activeLine: 4,
+        stack: [
+          { name: "count", type: "i32", size: "4 bytes", body: `值：<strong>42</strong>` },
+          {
+            name: "name", type: "String", size: "24 bytes",
+            triplet: [{ k: "ptr", v: "0x7f10" }, { k: "len", v: "4" }, { k: "cap", v: "4" }]
+          },
+          {
+            name: "nums", type: "Vec<i32>", size: "24 bytes", hi: true,
+            triplet: [{ k: "ptr", v: "0x8a20" }, { k: "len", v: "2" }, { k: "cap", v: "2" }]
+          }
+        ],
+        heap: [
+          { addr: "0x7f10", owner: "name", bytes: ["'R'", "'u'", "'s'", "'t'"] },
+          { addr: "0x8a20", owner: "nums", bytes: ["10", "20"], hi: true }
+        ],
+        explain: `<strong>Step 3：创建 <code>Vec&lt;i32&gt;</code>。</strong> 同样是栈上 24 字节句柄，堆上是一块<strong>完全连续的数组内存</strong> <code>[10, 20]</code>，没有 JS 对象的装箱指针跳转，缓存命中率极高。`
+      },
+      {
+        activeLine: 5,
+        stack: [
+          { name: "count", type: "i32", size: "4 bytes", body: `值：<strong>42</strong>` },
+          {
+            name: "name", type: "String", size: "24 bytes",
+            triplet: [{ k: "ptr", v: "0x7f10" }, { k: "len", v: "4" }, { k: "cap", v: "4" }]
+          },
+          {
+            name: "nums", type: "Vec<i32>", size: "24 bytes", hi: true,
+            triplet: [{ k: "ptr", v: "0x9c00 ↗" }, { k: "len", v: "3" }, { k: "cap", v: "4" }]
+          }
+        ],
+        heap: [
+          { addr: "0x7f10", owner: "name", bytes: ["'R'", "'u'", "'s'", "'t'"] },
+          { addr: "0x8a20", owner: "旧缓冲 (已释放)", bytes: ["10", "20"], freed: true },
+          { addr: "0x9c00", owner: "nums (新扩容)", bytes: ["10", "20", "30", null], hi: true }
+        ],
+        explain: `<strong>Step 4：<code>nums.push(30)</code> 触发堆扩容！</strong> 原先 <code>cap = 2</code> 装不下了，Rust 在堆上新申请 <code>cap = 4</code> 的新地址 <code>0x9c00</code>，把 10, 20 拷过去并追加 30，然后<strong>立刻释放旧地址 <code>0x8a20</code></strong>（留出 1 个预留空槽）。记住这一步——它正是第 03 课“借用检查器防止悬垂指针”的伏笔！`
+      },
+      {
+        activeLine: 6,
+        stack: [
+          { name: "count", type: "i32", size: "4 bytes", body: `值：<strong>42</strong>` },
+          { name: "name", type: "String", size: "已出栈", freed: true, body: `编译器自动插入 drop(name)` },
+          { name: "nums", type: "Vec<i32>", size: "已出栈", freed: true, body: `编译器自动插入 drop(nums)` }
+        ],
+        heap: [
+          { addr: "0x7f10", owner: "name (已立即 free)", bytes: ["'R'", "'u'", "'s'", "'t'"], freed: true },
+          { addr: "0x9c00", owner: "nums (已立即 free)", bytes: ["10", "20", "30", null], freed: true }
+        ],
+        explain: `<strong>Step 5：内层作用域 <code>}</code> 结束——零 GC 确定性释放！</strong> 编译器在编译期就已经算好了 <code>name</code> 和 <code>nums</code> 的生命终点，在这里自动生成 <code>drop()</code> 指令，按后进先出（LIFO）顺序瞬间释放堆内存，<strong>没有任何运行时垃圾回收开销或 STW 卡顿</strong>。`
+      },
+      {
+        activeLine: 7,
+        stack: [
+          { name: "count", type: "i32", size: "4 bytes", body: `值：<strong>42</strong>（仍然有效）`, hi: true }
+        ],
+        heap: [],
+        explain: `<strong>Step 6：继续执行外层代码。</strong> 堆内存已经干干净净归零，栈上只剩下外层的 <code>count</code>。这就是为什么 Rust 服务在百万并发下内存曲线几乎是一条平稳直线。`
+      }
+    ];
+
+    let stepIdx = 0;
+
+    function renderStep() {
+      const s = STEPS[stepIdx];
+      document.getElementById("step-label").textContent = `Step ${stepIdx + 1} / ${STEPS.length}`;
+      document.getElementById("btn-prev").disabled = stepIdx === 0;
+      document.getElementById("btn-next").disabled = stepIdx === STEPS.length - 1;
+
+      const codeBox = document.getElementById("sim-code");
+      codeBox.innerHTML = CODE_LINES.map((line, i) => {
+        const cls = i === s.activeLine ? "code-line active" : "code-line";
+        return `<div class="${cls}"><span class="ln">${i + 1}</span><span>${escapeHtml(line)}</span></div>`;
+      }).join("");
+
+      const stackView = document.getElementById("stack-view");
+      stackView.innerHTML = s.stack.map((item) => {
+        const cls = ["mem-slot", item.hi ? "highlight" : "", item.freed ? "freed" : ""].join(" ");
+        let inner = "";
+        if (item.triplet) {
+          inner = `<div class="triplet-row">${item.triplet.map(t =>
+            `<div class="triplet-cell"><span class="k">${t.k}</span><span class="v">${t.v}</span></div>`
+          ).join("")}</div>`;
+        } else {
+          inner = `<div style="margin-top:6px; color: var(--text-muted);">${item.body}</div>`;
+        }
+        return `
+          <div class="${cls}">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <span><strong style="color:var(--text);">${item.name}</strong>: <span style="color:var(--stack);">${item.type}</span></span>
+              <span class="addr-tag">${item.size}</span>
+            </div>
+            ${inner}
+          </div>
+        `;
+      }).join("");
+
+      const heapView = document.getElementById("heap-view");
+      if (s.heap.length === 0) {
+        heapView.innerHTML = `<div class="small muted" style="padding:20px 8px; text-align:center;">（当前堆上无活跃分配）</div>`;
+      } else {
+        heapView.innerHTML = s.heap.map((blk) => {
+          const cls = ["mem-slot", blk.hi ? "highlight" : "", blk.freed ? "freed" : ""].join(" ");
+          const bytesHtml = blk.bytes.map(b => {
+            if (b === null) return `<span class="byte-box empty-cap">空闲</span>`;
+            return `<span class="byte-box ${blk.freed ? "freed-byte" : ""}">${b}</span>`;
+          }).join("");
+          return `
+            <div class="${cls}">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span style="color:${blk.freed ? "var(--danger)" : "var(--heap)"}; font-weight:700;">${blk.owner}</span>
+                <span class="addr-tag">${blk.addr}</span>
+              </div>
+              <div class="heap-bytes">${bytesHtml}</div>
+            </div>
+          `;
+        }).join("");
+      }
+
+      document.getElementById("step-explain").innerHTML = s.explain;
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    document.getElementById("btn-prev").addEventListener("click", () => { if (stepIdx > 0) { stepIdx--; renderStep(); } });
+    document.getElementById("btn-next").addEventListener("click", () => { if (stepIdx < STEPS.length - 1) { stepIdx++; renderStep(); } });
+    document.getElementById("btn-reset").addEventListener("click", () => { stepIdx = 0; renderStep(); });
+    renderStep();
+
+    // --- Playground 2: Type Layout Inspector ---
+    const TYPES = {
+      i32: {
+        title: "i32 — 固定大小标量",
+        stackSize: "4 bytes",
+        heapSize: "0 bytes",
+        jsAnalog: "类似 JS Number（但 JS Number 固定是 64 位浮点，Rust 区分 i32/u64/f64）",
+        code: `let x: i32 = 42;`,
+        visual: `
+          <div class="mem-zone stack-zone" style="min-height:auto;">
+            <div class="mem-zone-header"><span>Stack</span><span>4 Bytes</span></div>
+            <div class="mem-slot highlight"><code>00000000 00000000 00000000 00101010</code> (42)</div>
+          </div>
+        `,
+        note: "完全存在栈上，赋值时直接按位复制（Copy），不涉及所有权转移问题。"
+      },
+      string: {
+        title: "String — 拥有所有权的可变 UTF-8 字符串",
+        stackSize: "24 bytes (ptr + len + cap)",
+        heapSize: "动态分配（随内容增长）",
+        jsAnalog: "类似可变的字符缓冲区（但 JS string 不可变，拼接总是生成新字符串）",
+        code: `let s: String = String::from("Hi!");`,
+        visual: `
+          <div class="grid-2">
+            <div class="mem-zone stack-zone" style="min-height:auto;">
+              <div class="mem-zone-header"><span>Stack</span><span>24 Bytes</span></div>
+              <div class="triplet-row">
+                <div class="triplet-cell"><span class="k">ptr</span><span class="v">0x7f10</span></div>
+                <div class="triplet-cell"><span class="k">len</span><span class="v">3</span></div>
+                <div class="triplet-cell"><span class="k">cap</span><span class="v">3</span></div>
+              </div>
+            </div>
+            <div class="mem-zone heap-zone" style="min-height:auto;">
+              <div class="mem-zone-header"><span>Heap @ 0x7f10</span><span>3 Bytes</span></div>
+              <div class="heap-bytes">
+                <span class="byte-box">'H'</span><span class="byte-box">'i'</span><span class="byte-box">'!'</span>
+              </div>
+            </div>
+          </div>
+        `,
+        note: "<code>String</code> 本质上就是包了一层 UTF-8 校验的 <code>Vec&lt;u8&gt;</code>。离开作用域会自动 free 堆内存。"
+      },
+      str: {
+        title: "&amp;str — 字符串切片（只读视图 / 胖指针）",
+        stackSize: "16 bytes (ptr + len)",
+        heapSize: "0 bytes（不拥有内存，只是借用）",
+        jsAnalog: "类似零拷贝的 String.slice 视图（JS 曾经的 sliced string 内部优化，但 Rust 在类型层面直接暴露）",
+        code: `let slice: &str = &s[0..2]; // 指向 "Hi"`,
+        visual: `
+          <div class="grid-2">
+            <div class="mem-zone stack-zone" style="min-height:auto;">
+              <div class="mem-zone-header"><span>Stack (胖指针)</span><span>16 Bytes</span></div>
+              <div class="triplet-row" style="grid-template-columns: 1fr 1fr;">
+                <div class="triplet-cell"><span class="k">ptr</span><span class="v">0x7f10</span></div>
+                <div class="triplet-cell"><span class="k">len</span><span class="v">2</span></div>
+              </div>
+            </div>
+            <div class="mem-zone heap-zone" style="min-height:auto;">
+              <div class="mem-zone-header"><span>借用自原 String 或静态区</span><span>零拷贝</span></div>
+              <div class="heap-bytes">
+                <span class="byte-box">'H'</span><span class="byte-box">'i'</span><span class="byte-box empty-cap">'!'</span>
+              </div>
+            </div>
+          </div>
+        `,
+        note: "前端最常见的坑：函数参数优先接收 <code>&amp;str</code> 而不是 <code>&amp;String</code>，因为 <code>&amp;str</code> 既能接字面量 <code>\"abc\"</code> 又能接 <code>&amp;my_string</code>，完全零分配！"
+      },
+      vec: {
+        title: "Vec&lt;i32&gt; — 动态连续数组",
+        stackSize: "24 bytes (ptr + len + cap)",
+        heapSize: "cap × 4 bytes",
+        jsAnalog: "类似 TypedArray (Int32Array) + Array.push() 自动扩容的结合体",
+        code: `let v: Vec<i32> = Vec::with_capacity(4);`,
+        visual: `
+          <div class="grid-2">
+            <div class="mem-zone stack-zone" style="min-height:auto;">
+              <div class="mem-zone-header"><span>Stack</span><span>24 Bytes</span></div>
+              <div class="triplet-row">
+                <div class="triplet-cell"><span class="k">ptr</span><span class="v">0x9c00</span></div>
+                <div class="triplet-cell"><span class="k">len</span><span class="v">2</span></div>
+                <div class="triplet-cell"><span class="k">cap</span><span class="v">4</span></div>
+              </div>
+            </div>
+            <div class="mem-zone heap-zone" style="min-height:auto;">
+              <div class="mem-zone-header"><span>Heap @ 0x9c00</span><span>16 Bytes</span></div>
+              <div class="heap-bytes">
+                <span class="byte-box">10</span><span class="byte-box">20</span><span class="byte-box empty-cap">空</span><span class="byte-box empty-cap">空</span>
+              </div>
+            </div>
+          </div>
+        `,
+        note: "<code>len</code> 是实际元素个数，<code>cap</code> 是已申请的堆容量。只有当 <code>len == cap</code> 再 push 时才会扩容拷贝。"
+      },
+      box: {
+        title: "Box&lt;User&gt; — 独占堆指针",
+        stackSize: "8 bytes (单个指针)",
+        heapSize: "sizeof(User)",
+        jsAnalog: "最接近 JS 中 <code>const u = new User()</code> 的内存形态——栈上 1 个指针指向堆上对象，但它是独占所有权",
+        code: `let u: Box<User> = Box::new(User { id: 1, age: 30 });`,
+        visual: `
+          <div class="grid-2">
+            <div class="mem-zone stack-zone" style="min-height:auto;">
+              <div class="mem-zone-header"><span>Stack</span><span>8 Bytes</span></div>
+              <div class="mem-slot highlight"><code>ptr = 0xa100</code></div>
+            </div>
+            <div class="mem-zone heap-zone" style="min-height:auto;">
+              <div class="mem-zone-header"><span>Heap @ 0xa100</span><span>独占所有权</span></div>
+              <div class="mem-slot"><code>User { id: 1, age: 30 }</code></div>
+            </div>
+          </div>
+        `,
+        note: "什么时候用 <code>Box&lt;T&gt;</code>？1) 递归数据结构（如链表/AST 树节点，否则编译期算不出大小）；2) 转移超大结构体所有权时避免栈拷贝；3) 配合 <code>Box&lt;dyn Trait&gt;</code> 做动态多态。"
+      }
+    };
+
+    function renderType(key) {
+      const t = TYPES[key];
+      document.getElementById("type-inspector").innerHTML = `
+        <div>
+          <h3 style="margin:0 0 10px; font-size:17px;">${t.title}</h3>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+            <span class="size-pill">Stack: ${t.stackSize}</span>
+            <span class="badge heap">Heap: ${t.heapSize}</span>
+          </div>
+          <div class="code-box" style="padding:10px 14px; margin-bottom:12px;">${escapeHtml(t.code)}</div>
+          <p class="small muted" style="margin:0 0 8px;"><strong style="color:var(--js);">前端类比：</strong>${t.jsAnalog}</p>
+          <p class="small" style="margin:0;">${t.note}</p>
+        </div>
+        <div>${t.visual}</div>
+      `;
+    }
+
+    document.querySelectorAll("#type-tabs .tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#type-tabs .tab-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        renderType(btn.dataset.type);
+      });
+    });
+    renderType("i32");
+  </script>
+</body>
+</html>

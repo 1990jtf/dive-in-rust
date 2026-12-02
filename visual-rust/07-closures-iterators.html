@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>07 闭包 Fn 体系与零成本迭代器 · Rust 核心概念可视化</title>
+  <link rel="stylesheet" href="assets/common.css" />
+  <style>
+    .fn-rings {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .fn-ring {
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-code);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      opacity: 0.38;
+      transition: all 0.2s ease;
+    }
+    .fn-ring.active {
+      opacity: 1;
+      border-color: var(--ok-border);
+      background: var(--ok-soft);
+      color: var(--text);
+    }
+    .pipe-stage {
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+    .num-row {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+    }
+    .num-chip {
+      width: 34px;
+      height: 30px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 6px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      font-weight: 700;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card);
+      color: var(--text-muted);
+      transition: all 0.2s ease;
+    }
+    .num-chip.visiting { border-color: var(--rust); background: var(--rust-soft); color: var(--rust); transform: scale(1.08); }
+    .num-chip.passed { border-color: var(--ok); background: var(--ok-soft); color: var(--ok); }
+    .num-chip.dropped { opacity: 0.35; text-decoration: line-through; }
+    .num-chip.untouched { border-style: dashed; opacity: 0.45; }
+    .stat-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .stat-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      text-align: center;
+    }
+    .stat-val {
+      font-family: var(--font-mono);
+      font-size: 20px;
+      font-weight: 800;
+    }
+    .stat-lbl {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+  </style>
+</head>
+<body>
+  <div id="top-nav-mount"></div>
+
+  <main class="container">
+    <header class="page-header">
+      <div class="header-meta">
+        <span class="badge rust">CORE 07</span>
+        <span class="badge book">《Rust程序设计（第2版）》第 14、15 章 · 闭包与迭代器</span>
+        <span class="badge ok">零成本函数式抽象</span>
+      </div>
+      <h1>闭包（<code>Fn / FnMut / FnOnce</code>）与零成本惰性迭代器</h1>
+      <p class="subtitle">
+        写 React/Vue 的你每天都在用箭头函数和 <code>.filter().map().reduce()</code>。Rust 同样极其函数式，但背后机制天差地别：<strong>闭包会被编译成栈上匿名结构体，而链式迭代器完全惰性融合，编译后等价于手写 <code>for</code> 循环，零中间数组分配！</strong>
+      </p>
+    </header>
+
+    <section class="mental-bridge">
+      <div class="bridge-card js-side">
+        <div class="bridge-title">JS：闭包一律堆分配 + 链式数组步步拷贝</div>
+        <p>
+          JS 的箭头函数捕获外层变量时，V8 会把变量打包进堆上的 Context 对象由 GC 回收；而 <code>arr.filter(...).map(...).slice(0, 2)</code> 每调用一个方法就会<strong>全量遍历并分配一个全新中间数组</strong>。
+        </p>
+      </div>
+      <div class="bridge-card rust-side">
+        <div class="bridge-title">Rust：按需最小捕获 + Pull 惰性流水线</div>
+        <p>
+          Rust 编译器分析闭包体怎么使用外部变量，自动生成最小捕获结构体并决定它实现 <code>Fn / FnMut / FnOnce</code>。迭代器在调用 <code>.collect()</code> 前<strong>什么都不干</strong>，消费时逐元素拉取，凑够数量立刻停机！
+        </p>
+      </div>
+    </section>
+
+    <!-- Playground 1: Closure Capture & Fn Traits -->
+    <section class="section">
+      <h2 class="section-title">交互实验 1：闭包捕获推导器——看编译器偷偷生成了什么 Struct</h2>
+      <div class="panel">
+        <p class="small muted" style="margin-top:0;">
+          Rust 闭包按“最小权限原则”自动决定捕获方式：能只读借用就不写借用，能借用就不转移所有权。切换下方 4 种闭包写法，实时看编译器背后生成的匿名结构体与 Trait 继承关系：
+        </p>
+
+        <div class="tab-group" id="cl-tabs" style="margin-bottom:16px;">
+          <button class="tab-btn active" data-cl="fn">1. 只读外部变量 (Fn)</button>
+          <button class="tab-btn" data-cl="fnmut">2. 修改外部变量 (FnMut)</button>
+          <button class="tab-btn" data-cl="fnonce">3. 消费外部变量 (FnOnce)</button>
+          <button class="tab-btn" data-cl="move">4. 显式 move 闭包 (跨线程必备)</button>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <div class="small muted" style="margin-bottom:8px; font-weight:600;">你写的闭包源码</div>
+            <div class="code-box" id="cl-src"></div>
+            <div class="small muted" style="margin:12px 0 8px; font-weight:600;">编译器暗中生成的等价 Struct</div>
+            <div class="code-box" id="cl-gen"></div>
+          </div>
+
+          <div>
+            <div class="small muted" style="margin-bottom:8px; font-weight:600;">自动实现的 Trait 层级（Fn ⊂ FnMut ⊂ FnOnce）</div>
+            <div class="fn-rings">
+              <div class="fn-ring" id="ring-fn">
+                <span><strong>Fn(&amp;self)</strong> · 只读借用，可无限次并发调用</span>
+                <span id="badge-fn"></span>
+              </div>
+              <div class="fn-ring" id="ring-fnmut">
+                <span><strong>FnMut(&amp;mut self)</strong> · 可变借用，可多次顺序调用</span>
+                <span id="badge-fnmut"></span>
+              </div>
+              <div class="fn-ring" id="ring-fnonce">
+                <span><strong>FnOnce(self)</strong> · 消费自身，至少可调用 1 次</span>
+                <span id="badge-fnonce"></span>
+              </div>
+            </div>
+            <div class="callout rust" id="cl-explain"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Playground 2: JS Eager Array Chains vs Rust Lazy Iterator Pull -->
+    <section class="section">
+      <h2 class="section-title">交互实验 2：JS 链式数组（Eager）vs Rust 惰性迭代器（Lazy Pull）</h2>
+      <div class="panel">
+        <p class="small muted" style="margin-top:0;">
+          同一个任务：从 <code>[1, 2, 3, 4, 5, 6, 7, 8]</code> 中<strong>过滤偶数 → 乘以 10 → 只取前 2 个结果</strong>。点击运行动画，直观对比两者的遍历次数与堆内存分配：
+        </p>
+
+        <div class="controls">
+          <button class="btn primary" id="btn-run-iter">▶ 同步运行对比动画</button>
+          <button class="btn" id="btn-reset-iter">↺ 重置</button>
+          <span class="small muted" id="iter-status" style="margin-left:auto;">点击「同步运行对比动画」开始</span>
+        </div>
+
+        <div class="grid-2">
+          <!-- JS Side -->
+          <div class="pipe-stage" style="border-top: 3px solid var(--js);">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+              <strong style="color:var(--js);">JavaScript (Eager 步步新数组)</strong>
+              <span class="badge js">arr.filter().map().slice(0,2)</span>
+            </div>
+            <div class="small muted">原数组（全量扫描 8 个）</div>
+            <div class="num-row" id="js-src"></div>
+            <div class="small muted" style="margin-top:10px;">中间数组 1：filter 后（第 1 次堆分配）</div>
+            <div class="num-row" id="js-mid1"></div>
+            <div class="small muted" style="margin-top:10px;">中间数组 2：map 后（第 2 次堆分配）</div>
+            <div class="num-row" id="js-mid2"></div>
+            <div class="small muted" style="margin-top:10px;">最终数组：slice(0, 2)（第 3 次堆分配）</div>
+            <div class="num-row" id="js-out"></div>
+            <div class="stat-row">
+              <div class="stat-card"><div class="stat-val" style="color:var(--js);" id="js-ops">0</div><div class="stat-lbl">回调执行次数</div></div>
+              <div class="stat-card"><div class="stat-val" style="color:var(--danger);" id="js-alloc">0</div><div class="stat-lbl">堆数组分配</div></div>
+              <div class="stat-card"><div class="stat-val" style="color:var(--text-muted);" id="js-seen">0/8</div><div class="stat-lbl">扫描原元素</div></div>
+            </div>
+          </div>
+
+          <!-- Rust Side -->
+          <div class="pipe-stage" style="border-top: 3px solid var(--rust);">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+              <strong style="color:var(--rust);">Rust (Lazy Pull 逐元素融合)</strong>
+              <span class="badge rust">.iter().filter().map().take(2).collect()</span>
+            </div>
+            <div class="small muted">原数组（按需拉取，凑够 2 个立刻停机！）</div>
+            <div class="num-row" id="rs-src"></div>
+            <div class="small muted" style="margin-top:10px;">流水线当前处理轨迹（零中间数组！）</div>
+            <div class="mem-slot" id="rs-pipe-log" style="margin-top:8px; min-height:66px; color:var(--text-muted);">等待 .collect() 启动拉取...</div>
+            <div class="small muted" style="margin-top:10px;">最终 Vec（仅 1 次最终结果分配）</div>
+            <div class="num-row" id="rs-out"></div>
+            <div class="stat-row">
+              <div class="stat-card"><div class="stat-val" style="color:var(--ok);" id="rs-ops">0</div><div class="stat-lbl">回调执行次数</div></div>
+              <div class="stat-card"><div class="stat-val" style="color:var(--ok);" id="rs-alloc">0</div><div class="stat-lbl">中间堆分配</div></div>
+              <div class="stat-card"><div class="stat-val" style="color:var(--stack);" id="rs-seen">0/8</div><div class="stat-lbl">扫描原元素</div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="book-guide">
+      <h3>《Rust程序设计（第2版）》配套阅读指引</h3>
+      <ul>
+        <li><strong>必看章节</strong>：第 14 章（闭包：14.1 捕获变量、14.3 性能、14.4 闭包与安全性 <code>FnOnce/FnMut/Fn</code>）与第 15 章（迭代器：15.1 Iterator 特型、15.3 适配器、15.4 消费器）。</li>
+        <li><strong>性能冷知识</strong>：在 Rust 里，使用 <code>.iter().map().filter().sum()</code> 往往比手写带下标 <code>v[i]</code> 的 <code>for</code> 循环<strong>还快</strong>——因为迭代器不需要每次循环做数组越界边界检查，LLVM 还能自动向量化（SIMD）！</li>
+      </ul>
+    </section>
+
+    <div id="footer-nav-mount"></div>
+  </main>
+
+  <script src="assets/common.js"></script>
+  <script>
+    RustViz.initPage("07");
+
+    // --- Playground 1: Closure Capture ---
+    const CLOSURES = {
+      fn: {
+        src: [
+          `let prefix = String::from("[INFO]");`,
+          `let log = |msg: &str| {`,
+          `    println!("{} {}", prefix, msg); // 仅读取 prefix`,
+          `};`,
+          `log("started");`,
+          `log("ready"); // 可多次调用，且外部仍可读 prefix！`
+        ],
+        gen: [
+          `struct __ClosureEnv<'a> {`,
+          `    prefix: &'a String, // 不可变借用！零拷贝`,
+          `}`,
+          `impl Fn<(&str,)> for __ClosureEnv<'_> { ... }`,
+          `// 因为实现了 Fn，所以自动也满足 FnMut 和 FnOnce`
+        ],
+        traits: { fn: true, fnmut: true, fnonce: true },
+        explain: `<strong>只读捕获（最宽容）：</strong>闭包内部只读了 <code>prefix</code>，编译器只存了一个 <code>&amp;String</code> 指针。它实现了全部三个 Trait（<code>Fn + FnMut + FnOnce</code>），可以反复并发调用。`
+      },
+      fnmut: {
+        src: [
+          `let mut count = 0;`,
+          `let mut inc = || {`,
+          `    count += 1; // 修改外部变量`,
+          `    count`,
+          `};`,
+          `inc(); // 1`,
+          `inc(); // 2 (闭包本身必须声明为 mut)`
+        ],
+        gen: [
+          `struct __ClosureEnv<'a> {`,
+          `    count: &'a mut i32, // 可变借用！`,
+          `}`,
+          `impl FnMut<()> for __ClosureEnv<'_> { ... }`,
+          `// 注意：未实现 Fn，不能并发共享调用，但可顺序调用多次`
+        ],
+        traits: { fn: false, fnmut: true, fnonce: true },
+        explain: `<strong>可变捕获：</strong>因为要改 <code>count</code>，匿名结构体捕获了 <code>&amp;mut i32</code>。在 <code>inc</code> 存活期间，遵循第 03 课读写锁规则，外部暂时不能访问 <code>count</code>。`
+      },
+      fnonce: {
+        src: [
+          `let buf = String::from("secret");`,
+          `let consume = || {`,
+          `    drop(buf); // 消费掉了 buf 的所有权！`,
+          `};`,
+          `consume(); // ✅ 第 1 次调用成功`,
+          `// consume(); // ❌ 第 2 次编译报错！buf 已经被销毁了`
+        ],
+        gen: [
+          `struct __ClosureEnv {`,
+          `    buf: String, // 直接拿走了 buf 的所有权！`,
+          `}`,
+          `impl FnOnce<()> for __ClosureEnv {`,
+          `    fn call_once(self) { drop(self.buf); }`,
+          `}`
+        ],
+        traits: { fn: false, fnmut: false, fnonce: true },
+        explain: `<strong>消费捕获（仅一次）：</strong>一旦闭包体里把捕获的值 Move 走（或 <code>drop</code> 掉），调用一次后结构体就空了，绝不可能安全调用第二次！编译器只给它实现 <code>FnOnce</code>。`
+      },
+      move: {
+        src: [
+          `let data = vec![1, 2, 3];`,
+          `// 强制把 data 的所有权搬进闭包（即使闭包里只是读它）`,
+          `let handle = std::thread::spawn(move || {`,
+          `    println!("子线程独占读取: {:?}", data);`,
+          `});`,
+          `// println!("{:?}", data); // ❌ data 已 Move 进子线程`
+        ],
+        gen: [
+          `struct __ClosureEnv {`,
+          `    data: Vec<i32>, // 强制按值 Move 拥有，不含短命引用！`,
+          `}`,
+          `// 因为只读 data，依然满足 Fn + FnMut + FnOnce！`,
+          `// 且因为不含局部引用，满足 'static，可安全送进子线程`
+        ],
+        traits: { fn: true, fnmut: true, fnonce: true },
+        explain: `<strong>重要澄清：</strong>很多人以为 <code>move ||</code> 会让闭包退化成 <code>FnOnce</code>——<strong>错！</strong><code>move</code> 只控制“怎么把变量搬进闭包结构体”（按值搬走而非借用），至于实现 <code>Fn</code> 还是 <code>FnOnce</code> 仍取决于闭包体<em>怎么用它</em>！`
+      }
+    };
+
+    function renderClosure(k) {
+      const c = CLOSURES[k];
+      document.getElementById("cl-src").innerHTML = c.src.map((l, i) =>
+        `<div class="code-line"><span class="ln">${i + 1}</span><span>${l.replace(/</g, "&lt;")}</span></div>`
+      ).join("");
+      document.getElementById("cl-gen").innerHTML = c.gen.map((l, i) =>
+        `<div class="code-line ok-line"><span class="ln">${i + 1}</span><span>${l.replace(/</g, "&lt;")}</span></div>`
+      ).join("");
+
+      ["fn", "fnmut", "fnonce"].forEach(t => {
+        const active = c.traits[t];
+        document.getElementById("ring-" + t).className = "fn-ring" + (active ? " active" : "");
+        document.getElementById("badge-" + t).innerHTML = active
+          ? `<span class="badge ok">✓ 已实现</span>`
+          : `<span class="badge danger">✗ 不满足</span>`;
+      });
+      document.getElementById("cl-explain").innerHTML = c.explain;
+    }
+
+    document.querySelectorAll("#cl-tabs .tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#cl-tabs .tab-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        renderClosure(btn.dataset.cl);
+      });
+    });
+    renderClosure("fn");
+
+    // --- Playground 2: Eager JS vs Lazy Rust Iterator Animation ---
+    const SRC_ARR = [1, 2, 3, 4, 5, 6, 7, 8];
+    let iterTimers = [];
+
+    function resetIter() {
+      iterTimers.forEach(clearTimeout);
+      iterTimers = [];
+      document.getElementById("js-src").innerHTML = SRC_ARR.map(n => `<span class="num-chip" id="js-s-${n}">${n}</span>`).join("");
+      document.getElementById("rs-src").innerHTML = SRC_ARR.map(n => `<span class="num-chip" id="rs-s-${n}">${n}</span>`).join("");
+      document.getElementById("js-mid1").innerHTML = `<span class="small muted">（待分配）</span>`;
+      document.getElementById("js-mid2").innerHTML = `<span class="small muted">（待分配）</span>`;
+      document.getElementById("js-out").innerHTML = `<span class="small muted">（待分配）</span>`;
+      document.getElementById("rs-out").innerHTML = `<span class="small muted">（待拉取）</span>`;
+      document.getElementById("rs-pipe-log").textContent = "等待 .collect() 启动拉取...";
+      document.getElementById("js-ops").textContent = "0";
+      document.getElementById("js-alloc").textContent = "0";
+      document.getElementById("js-seen").textContent = "0/8";
+      document.getElementById("rs-ops").textContent = "0";
+      document.getElementById("rs-alloc").textContent = "0";
+      document.getElementById("rs-seen").textContent = "0/8";
+      document.getElementById("iter-status").textContent = "点击「同步运行对比动画」开始";
+    }
+
+    document.getElementById("btn-run-iter").addEventListener("click", () => {
+      resetIter();
+      document.getElementById("iter-status").textContent = "动画运行中...";
+
+      // Rust lazy trace (only touches 1, 2, 3, 4 then STOPS!)
+      const rsSteps = [
+        { t: 300, n: 1, cls: "dropped", ops: 1, seen: 1, log: "拉取 1 → filter(1%2==0) 失败，丢弃", out: [] },
+        { t: 850, n: 2, cls: "passed", ops: 3, seen: 2, log: "拉取 2 → filter 通过 → map(2*10=20) → take 收下第 1 个！", out: [20] },
+        { t: 1400, n: 3, cls: "dropped", ops: 4, seen: 3, log: "拉取 3 → filter(3%2==0) 失败，丢弃", out: [20] },
+        { t: 1950, n: 4, cls: "passed", ops: 6, seen: 4, log: "拉取 4 → filter 通过 → map(4*10=40) → take 收满 2 个！⚡ 立刻停机，5~8 根本不碰！", out: [20, 40], done: true }
+      ];
+
+      rsSteps.forEach(s => {
+        iterTimers.push(setTimeout(() => {
+          document.getElementById("rs-s-" + s.n).className = "num-chip " + s.cls;
+          document.getElementById("rs-ops").textContent = s.ops;
+          document.getElementById("rs-seen").textContent = `${s.seen}/8`;
+          document.getElementById("rs-pipe-log").textContent = s.log;
+          if (s.out.length) {
+            document.getElementById("rs-out").innerHTML = s.out.map(v => `<span class="num-chip passed">${v}</span>`).join("");
+          }
+          if (s.done) {
+            [5, 6, 7, 8].forEach(u => document.getElementById("rs-s-" + u).className = "num-chip untouched");
+          }
+        }, s.t));
+      });
+
+      // JS eager trace (scans all 8 -> alloc mid1 -> maps all 4 -> alloc mid2 -> slices -> alloc out)
+      let jsMid1 = [];
+      SRC_ARR.forEach((n, i) => {
+        iterTimers.push(setTimeout(() => {
+          const ok = n % 2 === 0;
+          document.getElementById("js-s-" + n).className = "num-chip " + (ok ? "passed" : "dropped");
+          if (ok) jsMid1.push(n);
+          document.getElementById("js-mid1").innerHTML = jsMid1.map(v => `<span class="num-chip visiting">${v}</span>`).join("") || `<span class="small muted">...</span>`;
+          document.getElementById("js-ops").textContent = i + 1;
+          document.getElementById("js-alloc").textContent = "1";
+          document.getElementById("js-seen").textContent = `${i + 1}/8`;
+        }, 250 + i * 260));
+      });
+
+      // JS map stage
+      const evens = [2, 4, 6, 8];
+      let jsMid2 = [];
+      evens.forEach((n, i) => {
+        iterTimers.push(setTimeout(() => {
+          jsMid2.push(n * 10);
+          document.getElementById("js-mid2").innerHTML = jsMid2.map(v => `<span class="num-chip visiting">${v}</span>`).join("");
+          document.getElementById("js-ops").textContent = 8 + i + 1;
+          document.getElementById("js-alloc").textContent = "2";
+        }, 2450 + i * 260));
+      });
+
+      // JS slice stage
+      iterTimers.push(setTimeout(() => {
+        document.getElementById("js-out").innerHTML = [20, 40].map(v => `<span class="num-chip passed">${v}</span>`).join("");
+        document.getElementById("js-alloc").textContent = "3";
+        document.getElementById("iter-status").textContent = "✓ 对比完成！Rust 少做一半工作，且 0 次中间数组分配！";
+      }, 3650));
+    });
+
+    document.getElementById("btn-reset-iter").addEventListener("click", resetIter);
+    resetIter();
+  </script>
+</body>
+</html>

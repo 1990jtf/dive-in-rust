@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>06 Trait、单态化与 dyn 胖指针 · Rust 核心概念可视化</title>
+  <link rel="stylesheet" href="assets/common.css" />
+  <style>
+    .mono-arrow {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      color: var(--rust);
+      padding: 8px;
+    }
+    .fat-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 14px;
+      align-items: start;
+    }
+    @media (max-width: 920px) {
+      .fat-grid { grid-template-columns: 1fr; }
+    }
+    .vtable-row {
+      display: flex;
+      justify-content: space-between;
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+    .vtable-row:last-child { border-bottom: none; }
+    .quiz-options {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .quiz-opt {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    .quiz-opt:hover { border-color: var(--rust-border); }
+  </style>
+</head>
+<body>
+  <div id="top-nav-mount"></div>
+
+  <main class="container">
+    <header class="page-header">
+      <div class="header-meta">
+        <span class="badge rust">CORE 06</span>
+        <span class="badge book">《Rust程序设计（第2版）》第 11 章 · 特型与泛型</span>
+        <span class="badge stack">零成本多态</span>
+      </div>
+      <h1>Trait 与泛型：静态分发（单态化）vs 动态分发（<code>dyn Trait</code>）</h1>
+      <p class="subtitle">
+        Rust <strong>没有类继承（<code>class Child extends Parent</code>）</strong>，所有多态与代码复用都建立在 <strong>Trait（特型）</strong> 之上。更重要的是，Rust 让你显式选择：是在编译期把代码复制展开换取极限速度（静态分发），还是在运行时用虚表查表换取动态异构集合（动态分发）。
+      </p>
+    </header>
+
+    <section class="mental-bridge">
+      <div class="bridge-card js-side">
+        <div class="bridge-title">JS / TS：Interface（编译擦除）+ 原型链动态查表</div>
+        <p>
+          TypeScript 的 <code>interface Renderable { render(): string }</code> 在编译后完全消失；运行时 JS 引擎每次调用 <code>item.render()</code> 都要走对象的隐藏类 / <code>__proto__</code> 原型链动态查找（全都是动态分发）。
+        </p>
+      </div>
+      <div class="bridge-card rust-side">
+        <div class="bridge-title">Rust Trait：组合大于继承，且性能完全透明</div>
+        <p>
+          写泛型 <code>&lt;T: Renderable&gt;</code> 时，编译器会为每个具体类型生成专属机器码（<strong>单态化</strong>，可直接内联，零查表开销）；只有在需要 <code>Vec&lt;Box&lt;dyn Renderable&gt;&gt;</code> 混装不同组件时，才显式启用 <code>dyn</code> 胖指针！
+        </p>
+      </div>
+    </section>
+
+    <!-- Playground 1: Monomorphization -->
+    <section class="section">
+      <h2 class="section-title">交互实验 1：静态分发——点击模拟 <code>rustc</code> 编译期「单态化」展开</h2>
+      <div class="panel">
+        <div class="controls">
+          <button class="btn primary" id="btn-mono-run">⚡ 执行编译期单态化 (Monomorphization)</button>
+          <button class="btn" id="btn-mono-reset">↺ 恢复源码视角</button>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <div class="small muted" style="margin-bottom:8px; font-weight:600;">你写的泛型源码（一份抽象代码）</div>
+            <div class="code-box">
+              <div class="code-line"><span class="ln">1</span><span>trait Component { fn render(&amp;self) -&gt; String; }</span></div>
+              <div class="code-line active"><span class="ln">2</span><span>fn mount&lt;T: Component&gt;(c: &amp;T) {</span></div>
+              <div class="code-line active"><span class="ln">3</span><span>    println!("{}", c.render());</span></div>
+              <div class="code-line active"><span class="ln">4</span><span>}</span></div>
+              <div class="code-line"><span class="ln">5</span><span></span></div>
+              <div class="code-line"><span class="ln">6</span><span>mount(&amp;Button { label: "提交" });</span></div>
+              <div class="code-line"><span class="ln">7</span><span>mount(&amp;Input  { value: "hi"  });</span></div>
+            </div>
+          </div>
+
+          <div>
+            <div class="small muted" style="margin-bottom:8px; font-weight:600;" id="mono-right-title">编译产物（点击左侧按钮展开）</div>
+            <div class="code-box" id="mono-output"></div>
+          </div>
+        </div>
+
+        <div class="callout ok" id="mono-explain">
+          点击「执行编译期单态化」，观察 Rust 编译器如何消除泛型抽象，把多态变成和手写两份函数一模一样快的机器码！
+        </div>
+      </div>
+    </section>
+
+    <!-- Playground 2: Fat Pointer & vtable -->
+    <section class="section">
+      <h2 class="section-title">交互实验 2：动态分发——解剖 <code>Box&lt;dyn Component&gt;</code> 的 16 字节胖指针与 vtable</h2>
+      <div class="panel">
+        <p class="small muted" style="margin-top:0;">
+          前端做 UI 树时，一个数组里既要有 <code>Button</code> 又要有 <code>Input</code> 还要有 <code>Modal</code>。因为它们大小各不相同，不能直接放进 <code>Vec&lt;T&gt;</code>，必须用 <code>Vec&lt;Box&lt;dyn Component&gt;&gt;</code>！点击数组中的不同元素，透视它的 16 字节胖指针：
+        </p>
+
+        <div class="tab-group" id="dyn-tabs" style="margin-bottom:16px;">
+          <button class="tab-btn active" data-item="btn">children[0]: Button</button>
+          <button class="tab-btn" data-item="inp">children[1]: Input</button>
+          <button class="tab-btn" data-item="mod">children[2]: Modal</button>
+        </div>
+
+        <div class="fat-grid" id="fat-view"></div>
+
+        <div class="callout stack" id="dyn-explain"></div>
+      </div>
+    </section>
+
+    <!-- Playground 3: Decision Helper -->
+    <section class="section">
+      <h2 class="section-title">交互实验 3：实战选型决策器——该用泛型、<code>dyn Trait</code> 还是 <code>enum</code>？</h2>
+      <div class="panel">
+        <div class="grid-2">
+          <div>
+            <div class="small muted" style="margin-bottom:10px; font-weight:600;">勾选你的真实业务场景：</div>
+            <div class="quiz-options">
+              <label class="quiz-opt"><input type="radio" name="dispatch-q" value="homo" checked /> 函数只接收单一类型参数，或性能热路径要求内联</label>
+              <label class="quiz-opt"><input type="radio" name="dispatch-q" value="closed" /> 集合里放多种类型，但类型种类是固定且已知的（比如 4 种 AST 节点）</label>
+              <label class="quiz-opt"><input type="radio" name="dispatch-q" value="open" /> 集合里放多种类型，且允许外部插件/用户未来扩展新类型（比如中间件链）</label>
+            </div>
+          </div>
+          <div class="compiler-box pass" id="decision-box"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="book-guide">
+      <h3>《Rust程序设计（第2版）》配套阅读指引</h3>
+      <ul>
+        <li><strong>必看章节</strong>：第 11 章全章（11.1 使用特型——重点看“特型对象”与“泛型函数”两张内存结构图、11.2 定义和实现特型、11.3 完全限定方法调用）。</li>
+        <li><strong>记住“孤儿规则（Orphan Rule）”</strong>：你可以为第三方类型实现你自己的 Trait（类似给 <code>String</code> 扩展方法，而且不会污染 JS 全局原型链！），也可以为自己的类型实现标准库 Trait，但不能同时为第三方类型实现第三方 Trait。</li>
+      </ul>
+    </section>
+
+    <div id="footer-nav-mount"></div>
+  </main>
+
+  <script src="assets/common.js"></script>
+  <script>
+    RustViz.initPage("06");
+
+    // --- Playground 1: Monomorphization ---
+    const MONO_BEFORE = [
+      `// 尚未编译：mount<T: Component> 是抽象泛型模板`,
+      `// 等候 rustc 扫描所有调用点...`
+    ];
+    const MONO_AFTER = [
+      `// rustc 编译期自动复制并特化为 2 份具体函数：`,
+      `fn mount_Button(c: &Button) {`,
+      `    println!("{}", Button::render(c)); // ⚡ 静态直调，可直接内联！`,
+      `}`,
+      `fn mount_Input(c: &Input) {`,
+      `    println!("{}", Input::render(c));  // ⚡ 静态直调，零 vtable 开销！`,
+      `}`,
+      `// 调用点自动重写：`,
+      `mount_Button(&btn);`,
+      `mount_Input(&inp);`
+    ];
+
+    function renderMono(expanded) {
+      const lines = expanded ? MONO_AFTER : MONO_BEFORE;
+      document.getElementById("mono-right-title").textContent = expanded
+        ? "rustc 单态化展开后的实际机器码逻辑（零运行时抽象开销）"
+        : "编译产物（点击左侧按钮展开）";
+      document.getElementById("mono-output").innerHTML = lines.map((l, i) => {
+        const cls = expanded && (i === 1 || i === 4) ? "code-line ok-line" : "code-line";
+        return `<div class="${cls}"><span class="ln">${i + 1}</span><span>${l.replace(/</g, "&lt;")}</span></div>`;
+      }).join("");
+      document.getElementById("mono-explain").innerHTML = expanded
+        ? `<strong>零成本抽象达成！</strong> 泛型 <code>&lt;T: Component&gt;</code> 在运行时<strong>完全不存在</strong>，CPU 直接跳转甚至把 <code>render()</code> 内联展开。唯一的代价是：调用的具体类型越多，编译出的二进制体积会略微变大（代码膨胀）。`
+        : `点击「执行编译期单态化」，观察 Rust 编译器如何消除泛型抽象，把多态变成和手写两份函数一模一样快的机器码！`;
+    }
+    document.getElementById("btn-mono-run").addEventListener("click", () => renderMono(true));
+    document.getElementById("btn-mono-reset").addEventListener("click", () => renderMono(false));
+    renderMono(false);
+
+    // --- Playground 2: Fat Pointer & vtable ---
+    const DYN_ITEMS = {
+      btn: {
+        name: "Button",
+        dataAddr: "0x4010",
+        vtableAddr: "0x00a0 (静态只读区)",
+        fields: `Button { label: "提交", disabled: false }`,
+        size: "32 bytes",
+        fnAddr: "Button::render @ 0x0810",
+        note: "调用 <code>children[0].render()</code> 时：CPU 先通过 <code>vtable_ptr</code> 找到 <code>Button::render</code> 函数地址，再把 <code>data_ptr</code> 作为 <code>&amp;self</code> 传进去！注意：数据本身里<strong>不存</strong>虚表指针，这比 C++ 对象更干净（没用 dyn 时零额外字段）。"
+      },
+      inp: {
+        name: "Input",
+        dataAddr: "0x4080",
+        vtableAddr: "0x00d0 (静态只读区)",
+        fields: `Input { value: "hi", placeholder: "输入..." }`,
+        size: "48 bytes",
+        fnAddr: "Input::render @ 0x0920",
+        note: "虽然 <code>Input</code> 在堆上占 48 字节、<code>Button</code> 占 32 字节，但它们在 <code>Vec</code> 里的 <code>Box&lt;dyn Component&gt;</code> 胖指针<strong>统一固定为 16 字节</strong>，因此能放进同一个连续数组！"
+      },
+      mod: {
+        name: "Modal",
+        dataAddr: "0x4120",
+        vtableAddr: "0x0100 (静态只读区)",
+        fields: `Modal { open: true, z_index: 999 }`,
+        size: "8 bytes",
+        fnAddr: "Modal::render @ 0x0a40",
+        note: "前端类比：<code>vtable_ptr</code> 非常像 JS 对象上的 <code>__proto__</code>，但它在编译期就是一张定长的扁平函数指针数组，一次指针解引用即达，不需要沿原型链逐层向上爬！"
+      }
+    };
+
+    function renderDyn(key) {
+      const d = DYN_ITEMS[key];
+      document.getElementById("fat-view").innerHTML = `
+        <div class="mem-zone stack-zone">
+          <div class="mem-zone-header"><span>Vec 元素 (胖指针)</span><span>固定 16 Bytes</span></div>
+          <div class="mem-slot highlight">
+            <div class="small muted">8 Bytes · data_ptr</div>
+            <strong style="color:var(--heap);">${d.dataAddr} ──→ 指向堆实例</strong>
+          </div>
+          <div class="mem-slot highlight">
+            <div class="small muted">8 Bytes · vtable_ptr</div>
+            <strong style="color:var(--violet);">${d.vtableAddr} ──→ 指向虚表</strong>
+          </div>
+        </div>
+
+        <div class="mem-zone heap-zone">
+          <div class="mem-zone-header"><span>Heap 实例数据</span><span>${d.dataAddr}</span></div>
+          <div class="mem-slot highlight">
+            <div style="color:var(--heap); font-weight:700; margin-bottom:6px;">struct ${d.name}</div>
+            <code>${d.fields}</code>
+            <div class="small muted" style="margin-top:8px;">实例裸大小：${d.size}（不含 vtable 指针）</div>
+          </div>
+        </div>
+
+        <div class="mem-zone" style="border-top: 3px solid var(--violet);">
+          <div class="mem-zone-header" style="color:var(--violet);"><span>vtable (只读虚表)</span><span>编译期生成</span></div>
+          <div class="mem-slot" style="padding:4px 8px;">
+            <div class="vtable-row"><span class="muted">drop_in_place</span><span>${d.name}::drop</span></div>
+            <div class="vtable-row"><span class="muted">size / align</span><span>${d.size}</span></div>
+            <div class="vtable-row" style="background:var(--violet-soft); border-radius:4px;"><span style="color:var(--violet); font-weight:700;">render(&amp;self)</span><strong>${d.fnAddr}</strong></div>
+          </div>
+        </div>
+      `;
+      document.getElementById("dyn-explain").innerHTML = d.note;
+    }
+
+    document.querySelectorAll("#dyn-tabs .tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#dyn-tabs .tab-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        renderDyn(btn.dataset.item);
+      });
+    });
+    renderDyn("btn");
+
+    // --- Playground 3: Decision Helper ---
+    const DECISIONS = {
+      homo: `✅ 推荐：静态分发泛型 <T: Trait> 或 impl Trait
+
+写法：fn process(item: &impl Component) { ... }
+理由：
+• 100% 零运行时开销，编译器自动单态化并内联
+• 默认首选！只要不需要在同一个容器里混装不同具体类型，一律用静态分发。`,
+      closed: `✅ 推荐：使用 Enum 包装（闭集多态，比 dyn 更快！）
+
+写法：enum Node { Button(Button), Input(Input), Modal(Modal) }
+      Vec<Node>
+理由：
+• 无需 Box 堆分配，所有元素连续平铺在内存中，CPU 缓存命中率完胜 Box<dyn Trait>
+• 还能享受 match 穷尽性检查！前端写 AST / Redux Action / UI 状态首选！`,
+      open: `✅ 推荐：动态分发 Box<dyn Trait> 或 &dyn Trait
+
+写法：Vec<Box<dyn Middleware>>
+理由：
+• 允许外部 crate 在不知情的情况下扩展全新类型，实现类似 Express/Koa 中间件或插件系统
+• 仅付出一次指针解引用 + 堆分配的小代价，换取极高的架构扩展性。`
+    };
+
+    function updateDecision(val) {
+      document.getElementById("decision-box").textContent = DECISIONS[val];
+    }
+    document.querySelectorAll('input[name="dispatch-q"]').forEach(r => {
+      r.addEventListener("change", () => updateDecision(r.value));
+    });
+    updateDecision("homo");
+  </script>
+</body>
+</html>

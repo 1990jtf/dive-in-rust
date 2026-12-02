@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>04 生命周期 'a · Rust 核心概念可视化</title>
+  <link rel="stylesheet" href="assets/common.css" />
+  <style>
+    .timeline-box {
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+    }
+    .axis-ticks {
+      display: grid;
+      grid-template-columns: repeat(10, 1fr);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-dim);
+      margin-bottom: 10px;
+      padding-left: 130px;
+    }
+    .tl-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .tl-label {
+      width: 118px;
+      flex-shrink: 0;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      font-weight: 700;
+    }
+    .tl-track {
+      flex: 1;
+      height: 26px;
+      background: #141a22;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      position: relative;
+      overflow: hidden;
+    }
+    .tl-bar {
+      position: absolute;
+      top: 3px;
+      bottom: 3px;
+      border-radius: 4px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: #0b0f14;
+      transition: all 0.2s ease;
+    }
+    .tl-danger-zone {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      background: repeating-linear-gradient(
+        45deg,
+        rgba(251, 113, 133, 0.35),
+        rgba(251, 113, 133, 0.35) 6px,
+        rgba(251, 113, 133, 0.15) 6px,
+        rgba(251, 113, 133, 0.15) 12px
+      );
+      border: 1px solid var(--danger);
+    }
+    .slider-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 780px) {
+      .slider-grid { grid-template-columns: 1fr; }
+    }
+    .slider-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-size: 13px;
+    }
+    .slider-card input[type="range"] {
+      width: 100%;
+      margin-top: 6px;
+    }
+  </style>
+</head>
+<body>
+  <div id="top-nav-mount"></div>
+
+  <main class="container">
+    <header class="page-header">
+      <div class="header-meta">
+        <span class="badge rust">CORE 04</span>
+        <span class="badge book">《Rust程序设计（第2版）》第 5 章 · 引用的安全性</span>
+        <span class="badge" style="color:var(--violet); border-color:var(--violet-border); background:var(--violet-soft);">泛型约束，不是续命魔法</span>
+      </div>
+      <h1>生命周期（Lifetimes <code>'a</code>）：编译期的几何区间包含证明</h1>
+      <p class="subtitle">
+        看到 <code>fn longest&lt;'a&gt;(x: &amp;'a str, y: &amp;'a str) -&gt; &amp;'a str</code> 千万别被尖括号和单引号吓到！<strong>生命周期标注从不改变任何变量的实际存活时间</strong>——它只是告诉编译器：“返回值的有效区间，不能超过输入参数的交集”。
+      </p>
+    </header>
+
+    <section class="mental-bridge">
+      <div class="bridge-card js-side">
+        <div class="bridge-title">JS：GC 自动“续命”（闭包捕获多久就活多久）</div>
+        <p>
+          在 JS 里，如果一个外层回调或 React Hook 闭包引用了某个局部变量，V8 会把这个变量提升到堆上并一直保活，直到闭包也被销毁。所以前端从没操心过“引用的东西提前死了”。
+        </p>
+      </div>
+      <div class="bridge-card rust-side">
+        <div class="bridge-title">Rust：数据何时死是固定的，引用绝不能活得比数据久</div>
+        <p>
+          Rust 没有 GC，数据离开作用域就会立刻销毁。编译器必须做一道小学数学题：<strong>数据存活区间 ⊇ 引用存活区间</strong>。跨函数边界时，编译器看不见调用方，所以需要你用 <code>'a</code> 标注“输入引用与输出引用的关联关系”。
+        </p>
+      </div>
+    </section>
+
+    <!-- Playground 1: Interactive Lifetime Interval Containment -->
+    <section class="section">
+      <h2 class="section-title">交互实验 1：拖动时间轴滑块——体验“悬垂引用”几何检查</h2>
+      <div class="panel">
+        <p class="small muted" style="margin-top:0;">
+          拖动下方滑块调整<strong>数据 <code>data</code> 的销毁行</strong>和<strong>引用 <code>r = &amp;data</code> 的最后使用行</strong>，观察什么时候会触发经典的 <code>E0597</code> 报错：
+        </p>
+
+        <div class="slider-grid">
+          <div class="slider-card">
+            <div style="display:flex; justify-content:space-between;">
+              <strong style="color:var(--heap);">数据 data 存活终点（作用域结束）</strong>
+              <span class="mono" id="data-end-val">Line 6</span>
+            </div>
+            <input type="range" id="slider-data" min="3" max="10" value="6" />
+          </div>
+          <div class="slider-card">
+            <div style="display:flex; justify-content:space-between;">
+              <strong style="color:var(--violet);">引用 r 最后一次被使用的位置</strong>
+              <span class="mono" id="ref-end-val">Line 8</span>
+            </div>
+            <input type="range" id="slider-ref" min="3" max="10" value="8" />
+          </div>
+        </div>
+
+        <div class="timeline-box">
+          <div class="axis-ticks">
+            <span>L1</span><span>L2</span><span>L3</span><span>L4</span><span>L5</span>
+            <span>L6</span><span>L7</span><span>L8</span><span>L9</span><span>L10</span>
+          </div>
+          <div class="tl-row">
+            <div class="tl-label" style="color:var(--heap);">data (String)</div>
+            <div class="tl-track">
+              <div class="tl-bar" id="bar-data" style="background:var(--heap);"></div>
+            </div>
+          </div>
+          <div class="tl-row" style="margin-bottom:0;">
+            <div class="tl-label" style="color:var(--violet);">r (&amp;String)</div>
+            <div class="tl-track">
+              <div class="tl-bar" id="bar-ref" style="background:var(--violet);"></div>
+              <div class="tl-danger-zone" id="bar-danger" style="display:none;"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="compiler-box fail" id="tl-verdict" style="margin-top:14px;"></div>
+      </div>
+    </section>
+
+    <!-- Playground 2: longest<'a> Intersection Explorer -->
+    <section class="section">
+      <h2 class="section-title">交互实验 2：彻底看懂 <code>longest&lt;'a&gt;</code> —— <code>'a</code> 是两个区间的交集（取较短者）</h2>
+      <div class="panel">
+        <div class="code-box" style="margin-bottom:16px;">
+          <div class="code-line active"><span class="ln">1</span><span>fn longest&lt;'a&gt;(x: &amp;'a str, y: &amp;'a str) -&gt; &amp;'a str {</span></div>
+          <div class="code-line"><span class="ln">2</span><span>    if x.len() &gt; y.len() { x } else { y }</span></div>
+          <div class="code-line"><span class="ln">3</span><span>}</span></div>
+        </div>
+
+        <div class="tab-group" id="longest-tabs" style="margin-bottom:16px;">
+          <button class="tab-btn active" data-sc="same">场景 A：x 和 y 同作用域（✅ 通过）</button>
+          <button class="tab-btn" data-sc="inner_ok">场景 B：y 在内层，result 只在内层用（✅ 通过）</button>
+          <button class="tab-btn" data-sc="escape_err">场景 C：y 在内层，result 带到外层（❌ 报错）</button>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <div class="code-box" id="lg-code"></div>
+          </div>
+          <div>
+            <div class="timeline-box" id="lg-bars"></div>
+            <div class="callout" id="lg-explain"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: Common Frontend Misconceptions -->
+    <section class="section">
+      <h2 class="section-title">前端转 Rust 最容易踩的 3 个生命周期误区</h2>
+      <div class="grid-3">
+        <div class="panel">
+          <h3 style="margin:0 0 8px; font-size:15px; color:var(--rust);">误区 1：写 <code>'a</code> 能延长变量寿命</h3>
+          <p class="small muted" style="margin:0;">
+            错！<code>'a</code> 就像 TypeScript 的泛型 <code>&lt;T&gt;</code>，纯编译期描述关系。运行时完全擦除，绝不会把任何变量搬到堆上续命。
+          </p>
+        </div>
+        <div class="panel">
+          <h3 style="margin:0 0 8px; font-size:15px; color:var(--violet);">误区 2：结构体里非要存 <code>&amp;'a str</code></h3>
+          <p class="small muted" style="margin:0;">
+            初学 Rust 时，如果一个 <code>struct User</code> 不需要极致零拷贝，直接把字段写成拥有所有权的 <code>String</code>！一旦字段带 <code>&amp;'a str</code>，生命周期就会传染给所有用到它的函数。
+          </p>
+        </div>
+        <div class="panel">
+          <h3 style="margin:0 0 8px; font-size:15px; color:var(--stack);">误区 3：<code>T: 'static</code> = 全局变量</h3>
+          <p class="small muted" style="margin:0;">
+            在 Tokio <code>tokio::spawn</code> 常见报错要求 <code>'static</code>。它的真实意思是：“<strong>类型内部不包含任何短命的局部借用</strong>”——拥有所有权的 <code>String</code> 和 <code>Vec</code> 全部满足 <code>'static</code>！
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="book-guide">
+      <h3>《Rust程序设计（第2版）》配套阅读指引</h3>
+      <ul>
+        <li><strong>必看章节</strong>：第 5 章 <strong>5.3 引用的安全性</strong>（包含局部变量借用、函数参数生命周期、结构体生命周期、不同生命周期参数 <code>'a, 'b</code>）。</li>
+        <li><strong>记住一个省心规则</strong>：日常 85% 的函数根本不用手写 <code>'a</code>，Rust 的“生命周期省略规则（Lifetime Elision）”会自动帮你补齐（例如单个输入引用时，输出引用默认跟它同寿命）。</li>
+      </ul>
+    </section>
+
+    <div id="footer-nav-mount"></div>
+  </main>
+
+  <script src="assets/common.js"></script>
+  <script>
+    RustViz.initPage("04");
+
+    // --- Playground 1: Interval Containment ---
+    const sData = document.getElementById("slider-data");
+    const sRef = document.getElementById("slider-ref");
+
+    function updateTimeline() {
+      const dataStart = 2; // Line 2
+      const dataEnd = Number(sData.value);
+      const refStart = 3; // Line 3
+      const refEnd = Number(sRef.value);
+
+      document.getElementById("data-end-val").textContent = `Line ${dataEnd}`;
+      document.getElementById("ref-end-val").textContent = `Line ${refEnd}`;
+
+      const toPct = (line) => ((line - 1) / 10) * 100;
+      const barData = document.getElementById("bar-data");
+      barData.style.left = toPct(dataStart) + "%";
+      barData.style.width = ((dataEnd - dataStart + 1) / 10) * 100 + "%";
+      barData.textContent = `L${dataStart} ~ L${dataEnd}`;
+
+      const barRef = document.getElementById("bar-ref");
+      barRef.style.left = toPct(refStart) + "%";
+      barRef.style.width = ((refEnd - refStart + 1) / 10) * 100 + "%";
+      barRef.textContent = `L${refStart} ~ L${refEnd}`;
+
+      const danger = document.getElementById("bar-danger");
+      const verdict = document.getElementById("tl-verdict");
+
+      if (refEnd > dataEnd) {
+        danger.style.display = "block";
+        danger.style.left = toPct(dataEnd + 1) + "%";
+        danger.style.width = ((refEnd - dataEnd) / 10) * 100 + "%";
+        verdict.className = "compiler-box fail";
+        verdict.textContent =
+`error[E0597]: \`data\` does not live long enough
+  |  data 存活区间: [L${dataStart} .. L${dataEnd}]  (在 Line ${dataEnd} 离开作用域并释放内存!)
+  |  引用 r 活跃区间: [L${refStart} .. L${refEnd}]  (你在 Line ${refEnd} 仍试图解引用 r!)
+  |  越界危险区: L${dataEnd + 1} .. L${refEnd} —— 此时 data 已经被 drop，r 指向悬垂内存！`;
+      } else {
+        danger.style.display = "none";
+        verdict.className = "compiler-box pass";
+        verdict.textContent =
+`✓ 编译通过！生命周期包含关系成立：
+  data 存活区间 [L${dataStart} .. L${dataEnd}]  ⊇  引用 r 活跃区间 [L${refStart} .. L${refEnd}]
+  在 r 被使用的每一行，data 都保证存活在内存中。`;
+      }
+    }
+
+    sData.addEventListener("input", updateTimeline);
+    sRef.addEventListener("input", updateTimeline);
+    updateTimeline();
+
+    // --- Playground 2: longest<'a> ---
+    const SCENARIOS = {
+      same: {
+        lines: [
+          { t: `let s1 = String::from("frontend");`, cls: "" },
+          { t: `let s2 = String::from("rust");`, cls: "" },
+          { t: `let res = longest(&s1, &s2);`, cls: "active" },
+          { t: `println!("最长的是: {}", res); // ✅ OK`, cls: "ok-line" }
+        ],
+        bars: [
+          { label: "s1 寿命", left: 5, width: 90, color: "var(--heap)", text: "L1 ~ L4" },
+          { label: "s2 寿命", left: 15, width: 80, color: "var(--stack)", text: "L2 ~ L4" },
+          { label: "'a = 交集", left: 15, width: 80, color: "var(--violet)", text: "min(s1, s2) = L2 ~ L4" },
+          { label: "res 使用", left: 50, width: 45, color: "var(--ok)", text: "L3 ~ L4 ⊆ 'a ✅" }
+        ],
+        calloutCls: "ok",
+        explain: `<strong>✅ 通过：</strong><code>s1</code> 和 <code>s2</code> 都活到第 4 行末尾，因此交集 <code>'a</code> 一直覆盖到第 4 行，<code>res</code> 在第 4 行使用完全安全。`
+      },
+      inner_ok: {
+        lines: [
+          { t: `let s1 = String::from("long string");`, cls: "" },
+          { t: `{`, cls: "" },
+          { t: `    let s2 = String::from("xyz");`, cls: "" },
+          { t: `    let res = longest(&s1, &s2);`, cls: "active" },
+          { t: `    println!("{}", res); // ✅ 在内层用完`, cls: "ok-line" },
+          { t: `} // s2 在这里 drop`, cls: "" }
+        ],
+        bars: [
+          { label: "s1 寿命", left: 5, width: 92, color: "var(--heap)", text: "L1 ~ L6+" },
+          { label: "s2 寿命", left: 28, width: 45, color: "var(--stack)", text: "L3 ~ L6 (短)" },
+          { label: "'a = 交集", left: 28, width: 45, color: "var(--violet)", text: "被较短的 s2 限制在 L3~L6" },
+          { label: "res 使用", left: 42, width: 25, color: "var(--ok)", text: "L4 ~ L5 ⊆ 'a ✅" }
+        ],
+        calloutCls: "ok",
+        explain: `<strong>✅ 通过：</strong>虽然 <code>s1</code> 很长命，但因为 <code>'a</code> 必须同时满足 <code>x</code> 和 <code>y</code>，所以编译器推导出 <code>'a = s2 的短寿命</code>。好在 <code>res</code> 在第 5 行内层就用完了，没有越界！`
+      },
+      escape_err: {
+        lines: [
+          { t: `let s1 = String::from("long string");`, cls: "" },
+          { t: `let res;`, cls: "" },
+          { t: `{`, cls: "" },
+          { t: `    let s2 = String::from("xyz");`, cls: "" },
+          { t: `    res = longest(&s1, &s2); // 'a 只能活到第6行`, cls: "err-line" },
+          { t: `} // ❌ s2 在此处被销毁！`, cls: "err-line" },
+          { t: `println!("{}", res); // ❌ E0597 拒绝编译！`, cls: "err-line" }
+        ],
+        bars: [
+          { label: "s1 寿命", left: 5, width: 92, color: "var(--heap)", text: "L1 ~ L7" },
+          { label: "s2 寿命", left: 32, width: 32, color: "var(--stack)", text: "L4 ~ L6" },
+          { label: "'a = 交集", left: 32, width: 32, color: "var(--violet)", text: "最大只到 L6!" },
+          { label: "res 使用", left: 45, width: 50, color: "var(--danger)", text: "想活到 L7 ❌ 超出 'a!" }
+        ],
+        calloutCls: "danger",
+        explain: `<strong>❌ 为什么报错（即使肉眼看出 s1 更长）？</strong> 因为编译器在检查调用处时，<strong>只看函数签名</strong>而不钻进函数体！从签名 <code>(&amp;'a, &amp;'a) -&gt; &amp;'a</code> 来看，<code>res</code> <em>有可能</em>指向 <code>s2</code>，而 <code>s2</code> 第 6 行就死了，所以必须在第 7 行拒绝编译。`
+      }
+    };
+
+    function renderLongest(scKey) {
+      const sc = SCENARIOS[scKey];
+      document.getElementById("lg-code").innerHTML = sc.lines.map((l, i) =>
+        `<div class="code-line ${l.cls}"><span class="ln">${i + 1}</span><span>${l.t.replace(/</g, "&lt;")}</span></div>`
+      ).join("");
+
+      document.getElementById("lg-bars").innerHTML = sc.bars.map(b => `
+        <div class="tl-row">
+          <div class="tl-label" style="color:${b.color}; width:88px;">${b.label}</div>
+          <div class="tl-track">
+            <div class="tl-bar" style="left:${b.left}%; width:${b.width}%; background:${b.color};">${b.text}</div>
+          </div>
+        </div>
+      `).join("");
+
+      const ex = document.getElementById("lg-explain");
+      ex.className = "callout " + sc.calloutCls;
+      ex.innerHTML = sc.explain;
+    }
+
+    document.querySelectorAll("#longest-tabs .tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#longest-tabs .tab-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        renderLongest(btn.dataset.sc);
+      });
+    });
+    renderLongest("same");
+  </script>
+</body>
+</html>

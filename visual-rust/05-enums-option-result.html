@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>05 ADT 枚举、Option 与 Result · Rust 核心概念可视化</title>
+  <link rel="stylesheet" href="assets/common.css" />
+  <style>
+    .rail-stage {
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px 16px;
+      margin-bottom: 14px;
+    }
+    .rail-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      position: relative;
+    }
+    @media (max-width: 780px) {
+      .rail-grid { grid-template-columns: 1fr; }
+    }
+    .rail-col {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .rail-node {
+      border-radius: 8px;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      transition: all 0.25s ease;
+    }
+    .rail-node.ok-track { border-left: 3px solid var(--ok); }
+    .rail-node.err-track { border-left: 3px solid var(--danger); opacity: 0.45; }
+    .rail-node.active-ok {
+      background: var(--ok-soft);
+      border-color: var(--ok);
+      box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.2);
+      opacity: 1;
+    }
+    .rail-node.active-err {
+      background: var(--danger-soft);
+      border-color: var(--danger);
+      box-shadow: 0 0 0 2px rgba(251, 113, 133, 0.25);
+      opacity: 1;
+    }
+    .rail-node.skipped {
+      opacity: 0.25;
+      border-style: dashed;
+    }
+    .byte-strip {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
+    .byte-unit {
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      text-align: center;
+      border: 1px solid var(--border-strong);
+      min-width: 74px;
+    }
+    .byte-unit.tag { background: var(--rust-soft); border-color: var(--rust-border); color: var(--rust); }
+    .byte-unit.pad { background: transparent; border-style: dashed; color: var(--text-dim); }
+    .byte-unit.payload { background: var(--stack-soft); border-color: var(--stack-border); color: var(--stack); }
+    .byte-unit.unused { background: rgba(255,255,255,0.03); border-style: dashed; color: var(--text-dim); }
+  </style>
+</head>
+<body>
+  <div id="top-nav-mount"></div>
+
+  <main class="container">
+    <header class="page-header">
+      <div class="header-meta">
+        <span class="badge rust">CORE 05</span>
+        <span class="badge book">《Rust程序设计（第2版）》第 7、10 章 · 错误与枚举</span>
+        <span class="badge ok">告别 null / undefined / throw</span>
+      </div>
+      <h1>代数数据类型（ADT）、<code>Option</code> 与 <code>Result</code></h1>
+      <p class="subtitle">
+        Rust 里<strong>没有 <code>null</code>、没有 <code>undefined</code>，也没有 <code>try / catch</code> 异常机制</strong>。它只用一个极其强大的特性——<strong>带载荷的枚举（Tagged Union / ADT）</strong>——就同时解决了空值安全、状态机建模和显式错误传播。
+      </p>
+    </header>
+
+    <section class="mental-bridge">
+      <div class="bridge-card js-side">
+        <div class="bridge-title">JS / TS：运行时炸弹 + 隐式 throw</div>
+        <p>
+          TypeScript 的联合类型 <code>type Action = { type: 'Click', x: number } | { type: 'Quit' }</code> 非常接近 Rust Enum，但 TS 在运行时会擦除类型；而且 JS 函数可能随时隐式 <code>throw</code>，调用方从签名根本看不出来会不会抛错。
+        </p>
+      </div>
+      <div class="bridge-card rust-side">
+        <div class="bridge-title">Rust：可能为空用 Option，可能失败用 Result</div>
+        <p>
+          <code>Option&lt;T&gt;</code> 强迫你在解包前处理 <code>None</code>；<code>Result&lt;T, E&gt;</code> 把“会失败”直接写进函数返回类型！配合 <code>?</code> 运算符和编译器<strong>穷尽性检查</strong>，零遗漏、零运行时异常开销。
+        </p>
+      </div>
+    </section>
+
+    <!-- Playground 1: Railway Oriented Programming -->
+    <section class="section">
+      <h2 class="section-title">交互实验 1：铁路导向编程——看 <code>?</code> 运算符如何优雅替代 <code>try / catch</code></h2>
+      <div class="panel">
+        <p class="small muted" style="margin-top:0;">
+          假设一个后端接口依次执行：<code>parse_json</code> → <code>validate_user</code> → <code>save_to_db</code>。选择不同的模拟输入，观察数据沿着 <strong>Ok 绿轨</strong> 推进或在出错瞬间切到 <strong>Err 红轨</strong> 被 <code>?</code> 短路返回：
+        </p>
+
+        <div class="controls">
+          <button class="btn ok-active" data-case="ok">✅ 合法 JSON 正常流</button>
+          <button class="btn danger-active" data-case="parse_err">❌ 阶段1：JSON 解析失败</button>
+          <button class="btn danger-active" data-case="val_err">❌ 阶段2：年龄校验失败</button>
+          <button class="btn danger-active" data-case="db_err">❌ 阶段3：数据库连接超时</button>
+        </div>
+
+        <div class="rail-stage">
+          <div class="rail-grid" id="rail-grid"></div>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <div class="small muted" style="margin-bottom:8px; font-weight:600;">Rust 写法（<code>?</code> 自动短路传播 Err）</div>
+            <div class="code-box" id="rail-code"></div>
+          </div>
+          <div>
+            <div class="small muted" style="margin-bottom:8px; font-weight:600;">执行结果与心智对比</div>
+            <div class="compiler-box pass" id="rail-output"></div>
+            <div class="callout rust" id="rail-explain"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Playground 2: Enum Memory Layout & NPO -->
+    <section class="section">
+      <h2 class="section-title">交互实验 2：Rust Enum 内存字节透视 + 空指针优化（零开销）</h2>
+      <div class="panel">
+        <p class="small muted" style="margin-top:0;">
+          一个 Rust <code>enum</code> 在内存中占多大？答案是：<strong>Tag（判别值）+ 最大变体的载荷大小</strong>，所有变体共用同一块栈内存，绝不额外堆分配！点击切换当前值：
+        </p>
+        <div class="tab-group" id="enum-tabs" style="margin-bottom:16px;">
+          <button class="tab-btn active" data-ev="load">WebEvent::PageLoad</button>
+          <button class="tab-btn" data-ev="click">WebEvent::Click { x: 120, y: 80 }</button>
+          <button class="tab-btn" data-ev="key">WebEvent::KeyPress('R')</button>
+          <button class="tab-btn" data-ev="npo">✨ Option&lt;&amp;T&gt; 空指针优化</button>
+        </div>
+
+        <div class="grid-2" style="align-items:center;">
+          <div class="code-box">
+            <div class="code-line"><span class="ln">1</span><span>enum WebEvent {</span></div>
+            <div class="code-line" id="ev-l1"><span class="ln">2</span><span>    PageLoad,                   // tag = 0, 无载荷</span></div>
+            <div class="code-line" id="ev-l2"><span class="ln">3</span><span>    Click { x: i32, y: i32 },   // tag = 1, 8 bytes 载荷</span></div>
+            <div class="code-line" id="ev-l3"><span class="ln">4</span><span>    KeyPress(char),             // tag = 2, 4 bytes 载荷</span></div>
+            <div class="code-line"><span class="ln">5</span><span>} // 总大小固定 = 12 bytes (4B tag对齐 + 8B 最大载荷)</span></div>
+          </div>
+          <div>
+            <div class="mem-zone stack-zone" style="min-height:auto;">
+              <div class="mem-zone-header"><span id="ev-title">Stack 连续内存布局</span><span id="ev-size">12 Bytes</span></div>
+              <div class="byte-strip" id="ev-bytes"></div>
+              <p class="small muted" id="ev-note" style="margin:12px 0 0;"></p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Playground 3: Exhaustiveness Check -->
+    <section class="section">
+      <h2 class="section-title">交互实验 3：编译器穷尽性检查（Exhaustiveness Check）</h2>
+      <div class="panel">
+        <div class="controls">
+          <button class="btn primary" id="btn-add-variant">模拟需求变更：给 ApiState 新增 <code>Timeout</code> 变体</button>
+          <button class="btn" id="btn-fix-match" disabled>补全 <code>match</code> 中的 Timeout 分支</button>
+          <button class="btn" id="btn-reset-match">↺ 重置</button>
+        </div>
+        <div class="grid-2">
+          <div class="code-box" id="match-code"></div>
+          <div class="compiler-box pass" id="match-compiler"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="book-guide">
+      <h3>《Rust程序设计（第2版）》配套阅读指引</h3>
+      <ul>
+        <li><strong>必看章节</strong>：第 7 章（错误处理：何时用 <code>panic!</code> vs <code>Result</code>、<code>?</code> 传播、自定义错误类型）与第 10 章（枚举与模式：10.1 枚举、10.2 模式匹配）。</li>
+        <li><strong>工程实战建议</strong>：写后端服务时，业务代码常用 <code>anyhow::Result</code>（类似通用错误封装），写库代码常用 <code>thiserror</code> 自动生成结构化错误枚举。</li>
+      </ul>
+    </section>
+
+    <div id="footer-nav-mount"></div>
+  </main>
+
+  <script src="assets/common.js"></script>
+  <script>
+    RustViz.initPage("05");
+
+    // --- Playground 1: Railway ---
+    const RAIL_CASES = {
+      ok: {
+        failAt: -1,
+        vals: [
+          { ok: `raw: "{\"age\":28}"`, err: "—" },
+          { ok: `Ok(User { age: 28 })`, err: "—" },
+          { ok: `Ok(ValidUser)`, err: "—" },
+          { ok: `Ok(UserId(9527)) ✅`, err: "—" }
+        ],
+        activeLine: 4,
+        outCls: "pass",
+        out: `返回结果：Ok(UserId(9527))\n一路绿灯！每个 ? 自动把 Ok(v) 解包交给下一步，没有任何嵌套 if (err) return 样板代码。`,
+        explain: `<strong>对比 JS：</strong>既有 <code>try/catch</code> 般扁平的线性可读性，又像 TypeScript 返回值一样把所有可能的错误类型写死在签名 <code>Result&lt;UserId, AppError&gt;</code> 中！`
+      },
+      parse_err: {
+        failAt: 1,
+        vals: [
+          { ok: `raw: "{bad json"`, err: "—" },
+          { ok: "（中断）", err: `Err(ParseError) ⚡ ? 短路` },
+          { ok: "跳过未执行", err: `透传 Err(ParseError)` },
+          { ok: "跳过未执行", err: `直接返回 Err(ParseError)` }
+        ],
+        activeLine: 1,
+        outCls: "fail",
+        out: `返回结果：Err(AppError::Parse("unexpected token"))\n第 2 行的 ? 检测到 Err，立刻从 handle_request 提前 return，后续 validate 和 save 根本不会执行！`,
+        explain: `<strong>问号 ? 的本质：</strong>它不是魔法语法，只是一个编译期展开：遇到 <code>Ok(x)</code> 就取出 <code>x</code>；遇到 <code>Err(e)</code> 就自动调用 <code>From::from(e)</code> 转成函数错误类型并 <code>return Err(e)</code>。`
+      },
+      val_err: {
+        failAt: 2,
+        vals: [
+          { ok: `raw: "{\"age\":-5}"`, err: "—" },
+          { ok: `Ok(User { age: -5 })`, err: "—" },
+          { ok: "（中断）", err: `Err(InvalidAge) ⚡ ? 短路` },
+          { ok: "跳过未执行", err: `直接返回 Err(InvalidAge)` }
+        ],
+        activeLine: 2,
+        outCls: "fail",
+        out: `返回结果：Err(AppError::InvalidAge(-5))\nJSON 解析成功，但业务校验返回 Err，立刻切到红轨，数据库写操作被安全跳过！`,
+        explain: `<strong>前端对比：</strong>在 JS 中忘记 <code>catch</code> 会导致 <code>UnhandledPromiseRejection</code> 甚至进程崩溃；在 Rust 中，调用方如果不处理 <code>Result</code>，编译器会直接给 <code>#[must_use]</code> 警告。`
+      },
+      db_err: {
+        failAt: 3,
+        vals: [
+          { ok: `raw: "{\"age\":28}"`, err: "—" },
+          { ok: `Ok(User { age: 28 })`, err: "—" },
+          { ok: `Ok(ValidUser)`, err: "—" },
+          { ok: "（中断）", err: `Err(DbTimeout) ⚡ 返回` }
+        ],
+        activeLine: 3,
+        outCls: "fail",
+        out: `返回结果：Err(AppError::DbTimeout)\n前两步全部通过，最后一步写库超时返回 Err，上层 HTTP Handler 可用 match 精准映射为 503 状态码。`,
+        explain: `<strong>架构优势：</strong>Rust 把“可恢复错误（<code>Result</code>）”和“不可恢复的程序 Bug（<code>panic!</code>）”彻底分开，API Server 稳定性极高。`
+      }
+    };
+
+    const RAIL_STAGES = ["0. 输入 raw", "1. parse_json()?", "2. validate()?", "3. save_db()?"];
+    const RAIL_LINES = [
+      `fn handle_request(raw: &str) -> Result<UserId, AppError> {`,
+      `    let user = parse_json(raw)?;      // 失败则立刻返回 ParseError`,
+      `    let valid = validate(user)?;      // 失败则立刻返回 InvalidAge`,
+      `    let id = save_db(valid)?;         // 失败则立刻返回 DbTimeout`,
+      `    Ok(id)                            // 全程无错，返回绿轨结果`,
+      `}`
+    ];
+
+    function renderRail(caseKey) {
+      const c = RAIL_CASES[caseKey];
+      const grid = document.getElementById("rail-grid");
+      grid.innerHTML = RAIL_STAGES.map((title, idx) => {
+        let okCls = "rail-node ok-track";
+        let errCls = "rail-node err-track";
+        if (c.failAt === -1) {
+          okCls += " active-ok";
+        } else if (idx < c.failAt) {
+          okCls += " active-ok";
+        } else if (idx === c.failAt) {
+          okCls += " skipped";
+          errCls += " active-err";
+        } else {
+          okCls += " skipped";
+          errCls += " active-err";
+        }
+        return `
+          <div class="rail-col">
+            <div class="small muted mono" style="font-weight:700;">${title}</div>
+            <div class="${okCls}"><strong>Ok 轨</strong><br/>${c.vals[idx].ok}</div>
+            <div class="${errCls}"><strong>Err 轨</strong><br/>${c.vals[idx].err}</div>
+          </div>
+        `;
+      }).join("");
+
+      document.getElementById("rail-code").innerHTML = RAIL_LINES.map((l, i) => {
+        let cls = "code-line";
+        if (i === c.activeLine) cls += c.failAt === -1 ? " ok-line" : " err-line";
+        else if (c.failAt !== -1 && i > c.activeLine && i < 5) cls += " dim";
+        return `<div class="${cls}"><span class="ln">${i + 1}</span><span>${l.replace(/</g, "&lt;")}</span></div>`;
+      }).join("");
+
+      const out = document.getElementById("rail-output");
+      out.className = "compiler-box " + c.outCls;
+      out.textContent = c.out;
+      document.getElementById("rail-explain").innerHTML = c.explain;
+    }
+
+    document.querySelectorAll("[data-case]").forEach(btn => {
+      btn.addEventListener("click", () => renderRail(btn.dataset.case));
+    });
+    renderRail("ok");
+
+    // --- Playground 2: Enum Memory Layout ---
+    const EV_DATA = {
+      load: {
+        line: "ev-l1",
+        title: "WebEvent::PageLoad 内存布局",
+        size: "12 Bytes (栈上平铺)",
+        bytes: [
+          { cls: "tag", top: "Tag = 0", sub: "1B + 3B对齐" },
+          { cls: "unused", top: "未使用", sub: "4 Bytes" },
+          { cls: "unused", top: "未使用", sub: "4 Bytes" }
+        ],
+        note: "虽然 PageLoad 没有载荷，但为了栈帧大小固定，仍占最大变体（Click）所需的 12 字节；优点是完全在栈上，零堆分配！"
+      },
+      click: {
+        line: "ev-l2",
+        title: "WebEvent::Click { x: 120, y: 80 } 内存布局",
+        size: "12 Bytes (栈上平铺)",
+        bytes: [
+          { cls: "tag", top: "Tag = 1", sub: "4B (含对齐)" },
+          { cls: "payload", top: "x = 120", sub: "i32 (4B)" },
+          { cls: "payload", top: "y = 80", sub: "i32 (4B)" }
+        ],
+        note: "Tag = 1 告诉 match 当前是 Click 变体，后面紧跟着 x 和 y 两个 i32。对比 JS 对象 { type:'Click', x:120, y:80 } 需要堆分配 + 隐藏类属性表，Rust 极其紧凑！"
+      },
+      key: {
+        line: "ev-l3",
+        title: "WebEvent::KeyPress('R') 内存布局",
+        size: "12 Bytes (栈上平铺)",
+        bytes: [
+          { cls: "tag", top: "Tag = 2", sub: "4B (含对齐)" },
+          { cls: "payload", top: "'R' (0x52)", sub: "char (4B)" },
+          { cls: "unused", top: "未使用", sub: "4 Bytes" }
+        ],
+        note: "Rust 的 char 是 4 字节 Unicode 标量值（UTF-32），与 Click 共用同一片载荷空间。"
+      },
+      npo: {
+        line: null,
+        title: "Option<&T> / Option<Box<T>> 空指针优化 (NPO)",
+        size: "仅 8 Bytes（0 字节 Tag 开销！）",
+        bytes: [
+          { cls: "payload", top: "Some(&x) → 0x7f10a800", sub: "非零地址 = Some" },
+          { cls: "tag", top: "None → 0x00000000", sub: "全零地址 = None" }
+        ],
+        note: "✨ <strong>Rust 零成本抽象的巅峰：</strong>因为 Rust 引用 <code>&amp;T</code> 和 <code>Box&lt;T&gt;</code> 绝不可能是空指针 0，编译器直接借用 <code>0x0</code> 来代表 <code>None</code>，连 1 个字节的 Tag 都省了！<code>size_of::&lt;Option&lt;&amp;T&gt;&gt;() == 8</code>。"
+      }
+    };
+
+    function renderEv(key) {
+      const d = EV_DATA[key];
+      ["ev-l1", "ev-l2", "ev-l3"].forEach(id => document.getElementById(id).className = "code-line");
+      if (d.line) document.getElementById(d.line).className = "code-line active";
+      document.getElementById("ev-title").textContent = d.title;
+      document.getElementById("ev-size").textContent = d.size;
+      document.getElementById("ev-bytes").innerHTML = d.bytes.map(b =>
+        `<div class="byte-unit ${b.cls}"><strong>${b.top}</strong><div class="small" style="opacity:0.8; margin-top:2px;">${b.sub}</div></div>`
+      ).join("");
+      document.getElementById("ev-note").innerHTML = d.note;
+    }
+
+    document.querySelectorAll("#enum-tabs .tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#enum-tabs .tab-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        renderEv(btn.dataset.ev);
+      });
+    });
+    renderEv("load");
+
+    // --- Playground 3: Exhaustiveness ---
+    let matchState = "init"; // init | added | fixed
+
+    function renderMatch() {
+      const addBtn = document.getElementById("btn-add-variant");
+      const fixBtn = document.getElementById("btn-fix-match");
+      addBtn.disabled = matchState !== "init";
+      fixBtn.disabled = matchState !== "added";
+
+      const lines = [
+        { t: `enum ApiState { Loading, Success(String), Error(u16)${matchState === "init" ? "" : ", Timeout"} }`, cls: matchState === "added" ? "active" : "" },
+        { t: ``, cls: "" },
+        { t: `match state {`, cls: matchState === "added" ? "err-line" : "" },
+        { t: `    ApiState::Loading => show_spinner(),`, cls: "" },
+        { t: `    ApiState::Success(body) => render(body),`, cls: "" },
+        { t: `    ApiState::Error(code) => show_err(code),`, cls: "" },
+      ];
+      if (matchState === "fixed") {
+        lines.push({ t: `    ApiState::Timeout => show_retry_btn(), // ✅ 补全分支`, cls: "ok-line" });
+      }
+      lines.push({ t: `}`, cls: "" });
+
+      document.getElementById("match-code").innerHTML = lines.map((l, i) =>
+        `<div class="code-line ${l.cls}"><span class="ln">${i + 1}</span><span>${l.t}</span></div>`
+      ).join("");
+
+      const comp = document.getElementById("match-compiler");
+      if (matchState === "added") {
+        comp.className = "compiler-box fail";
+        comp.textContent =
+`error[E0004]: non-exhaustive patterns: \`ApiState::Timeout\` not covered
+  --> src/ui.rs:3:7
+   |
+ 3 | match state {
+   |       ^^^^^ pattern \`ApiState::Timeout\` not covered
+   |
+   = help: ensure that all possible cases are being handled
+// 团队重构神器：只要给枚举加一个新状态，全仓库所有漏处理的地方立刻在编译期高亮！`;
+      } else {
+        comp.className = "compiler-box pass";
+        comp.textContent = matchState === "init"
+          ? `✓ 编译通过！当前 ApiState 的 3 个变体均已被 match 穷尽覆盖。`
+          : `✓ 重新编译通过！所有 4 个变体（含 Timeout）均已安全处理。`;
+      }
+    }
+
+    document.getElementById("btn-add-variant").addEventListener("click", () => { matchState = "added"; renderMatch(); });
+    document.getElementById("btn-fix-match").addEventListener("click", () => { matchState = "fixed"; renderMatch(); });
+    document.getElementById("btn-reset-match").addEventListener("click", () => { matchState = "init"; renderMatch(); });
+    renderMatch();
+  </script>
+</body>
+</html>

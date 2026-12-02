@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>03 借用与引用 · Rust 核心概念可视化</title>
+  <link rel="stylesheet" href="assets/common.css" />
+  <style>
+    .lock-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 14px 18px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-code);
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+    .lock-banner.ok { border-color: var(--ok-border); background: var(--ok-soft); }
+    .lock-banner.err { border-color: var(--danger-border); background: var(--danger-soft); }
+    .lock-state {
+      font-size: 16px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .ref-pills {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin: 12px 0;
+    }
+    .ref-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card);
+    }
+    .ref-pill.imm { border-color: var(--stack-border); color: var(--stack); background: var(--stack-soft); }
+    .ref-pill.mut { border-color: var(--rust-border); color: var(--rust); background: var(--rust-soft); }
+    .ref-pill.conflict { border-color: var(--danger); color: var(--danger); background: var(--danger-soft); }
+    .ref-pill button {
+      background: transparent;
+      border: none;
+      color: inherit;
+      cursor: pointer;
+      font-weight: 700;
+      padding: 0 2px;
+    }
+    .ptr-diagram {
+      display: grid;
+      grid-template-columns: 1fr 1.4fr;
+      gap: 16px;
+      align-items: stretch;
+    }
+    @media (max-width: 820px) {
+      .ptr-diagram { grid-template-columns: 1fr; }
+    }
+    .dangling-badge {
+      display: inline-block;
+      background: var(--danger);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 4px;
+      margin-left: 6px;
+    }
+    .nll-row {
+      display: grid;
+      grid-template-columns: 1.4fr 1fr;
+      gap: 14px;
+      align-items: center;
+    }
+    @media (max-width: 820px) {
+      .nll-row { grid-template-columns: 1fr; }
+    }
+    .nll-bar-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .nll-track {
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+    .bar-rail {
+      height: 10px;
+      background: #222933;
+      border-radius: 999px;
+      position: relative;
+      margin-top: 6px;
+      overflow: hidden;
+    }
+    .bar-seg {
+      position: absolute;
+      top: 0; bottom: 0;
+      border-radius: 999px;
+    }
+  </style>
+</head>
+<body>
+  <div id="top-nav-mount"></div>
+
+  <main class="container">
+    <header class="page-header">
+      <div class="header-meta">
+        <span class="badge rust">CORE 03</span>
+        <span class="badge book">《Rust程序设计（第2版）》第 5 章 · 引用</span>
+        <span class="badge ok">编译期读写锁</span>
+      </div>
+      <h1>借用与引用：共享不可变 vs 独占可变（XOR 黄金法则）</h1>
+      <p class="subtitle">
+        每次传参都 Move 所有权太麻烦了，所以 Rust 允许“借用（Borrow）”数据——也就是传递引用 <code>&amp;T</code> 或 <code>&amp;mut T</code>。Rust 借用检查器（Borrow Checker）的核心只有一条铁律：<strong>别名（共享）与可变，二者不可兼得</strong>。
+      </p>
+    </header>
+
+    <section class="mental-bridge">
+      <div class="bridge-card js-side">
+        <div class="bridge-title">前端心智类比：React Immutable &amp; 数据库读写锁</div>
+        <p>
+          写 React/Redux 时我们靠约定和 Immer 避免“一边遍历渲染、一边偷偷改原数组”。在后端数据库或多线程编程里，这叫 <strong>RWLock（读写锁）</strong>：允许多个读者同时读，但写者必须独占！
+        </p>
+      </div>
+      <div class="bridge-card rust-side">
+        <div class="bridge-title">Rust：把读写锁搬进了编译器（零运行时开销）</div>
+        <p>
+          任意时刻，针对同一份数据，你只能二选一：<br />
+          ① 任意多个<strong>不可变引用 <code>&amp;T</code></strong>（只读共享，所有人安心看）；<br />
+          ② <strong>最多 1 个可变引用 <code>&amp;mut T</code></strong>（独占写权，期间连原变量本身都不能读/写）。
+        </p>
+      </div>
+    </section>
+
+    <!-- Playground 1: Borrow Checker RWLock Sandbox -->
+    <section class="section">
+      <h2 class="section-title">交互实验 1：Borrow Checker 读写锁沙盒</h2>
+      <div class="panel">
+        <p class="small muted" style="margin-top:0;">
+          假设我们有 <code>let mut state = String::from("hello");</code>。点击下方按钮自由组合活跃中的借用，看 Rust 编译器如何实时裁决：
+        </p>
+
+        <div class="controls">
+          <button class="btn stack-active" id="add-imm">+ 添加不可变借用 (&amp;state)</button>
+          <button class="btn active" id="add-mut">+ 添加可变借用 (&amp;mut state)</button>
+          <button class="btn" id="preset-ok-reads">场景：多读者并发</button>
+          <button class="btn" id="preset-rw-err">场景：读写冲突 (E0502)</button>
+          <button class="btn" id="preset-ww-err">场景：双写冲突 (E0499)</button>
+          <button class="btn" id="btn-clear-refs">清空借用</button>
+        </div>
+
+        <div class="lock-banner ok" id="lock-banner">
+          <div class="lock-state" id="lock-state-text">🟢 当前锁状态：无借用（所有者 state 可自由读写）</div>
+          <div class="mono small" id="lock-counts">读借用 &amp;T: 0 ｜ 写借用 &amp;mut T: 0</div>
+        </div>
+
+        <div class="ref-pills" id="ref-pills"></div>
+
+        <div class="grid-2">
+          <div>
+            <div class="small muted" style="margin-bottom:8px; font-weight:600;">生成的等价 Rust 代码</div>
+            <div class="code-box" id="borrow-code"></div>
+          </div>
+          <div>
+            <div class="small muted" style="margin-bottom:8px; font-weight:600;">Rust 编译器（rustc）实时裁决</div>
+            <div class="compiler-box pass" id="borrow-compiler"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Playground 2: Why Rust forbids reading + mutating (Vec realloc dangling pointer!) -->
+    <section class="section">
+      <h2 class="section-title">交互实验 2：为什么单线程也要禁止“边读边写”？（Vec 扩容悬垂指针）</h2>
+      <div class="panel">
+        <p class="small muted" style="margin-top:0;">
+          很多前端同学会疑惑：“我这是单线程程序，没有多线程竞争，为什么不能一边拿着 <code>&amp;v[0]</code>，一边 <code>v.push(30)</code>？” 点击分步推演，看如果放行会发生什么灾难：
+        </p>
+
+        <div class="controls">
+          <button class="btn" id="vec-prev">← 上一步</button>
+          <button class="btn primary" id="vec-next">下一步推演 →</button>
+          <button class="btn" id="vec-reset">↺ 重置</button>
+          <span class="mono small muted" id="vec-step-txt" style="margin-left:auto;">Step 1 / 4</span>
+        </div>
+
+        <div class="ptr-diagram">
+          <div>
+            <div class="code-box" id="vec-code"></div>
+            <div class="callout danger" id="vec-explain"></div>
+          </div>
+          <div>
+            <div class="mem-zone stack-zone" style="min-height:110px; margin-bottom:12px;">
+              <div class="mem-zone-header"><span>Stack 栈上变量与引用</span><span>指针追踪</span></div>
+              <div id="vec-stack"></div>
+            </div>
+            <div class="mem-zone heap-zone" style="min-height:110px;">
+              <div class="mem-zone-header"><span>Heap 堆内存地址</span><span>扩容会搬家！</span></div>
+              <div id="vec-heap"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: NLL -->
+    <section class="section">
+      <h2 class="section-title">进阶直觉：现代 Rust 的 NLL（非词法生命周期）</h2>
+      <div class="panel">
+        <p class="small muted" style="margin-top:0;">
+          你可能听过老教程说“借用会一直锁到花括号 <code>}</code> 结束”。其实从 Rust 2018 开始引入了 <strong>NLL（Non-Lexical Lifetimes）</strong>：一个借用只要在<strong>最后一次被使用之后</strong>就自动结束，锁立刻释放！
+        </p>
+        <div class="nll-row">
+          <div class="code-box">
+            <div class="code-line"><span class="ln">1</span><span>let mut s = String::from("hello");</span></div>
+            <div class="code-line ok-line"><span class="ln">2</span><span>let r1 = &amp;s; // 读锁开始</span></div>
+            <div class="code-line ok-line"><span class="ln">3</span><span>println!("{}", r1); // r1 最后一次使用 → 读锁在这里立刻结束！</span></div>
+            <div class="code-line active"><span class="ln">4</span><span>let r2 = &amp;mut s; // ✅ 编译通过！因为 r1 已经不再活跃</span></div>
+            <div class="code-line active"><span class="ln">5</span><span>r2.push_str(" rust");</span></div>
+            <div class="code-line"><span class="ln">6</span><span>println!("{}", r2);</span></div>
+          </div>
+          <div class="nll-bar-wrap">
+            <div class="nll-track">
+              <div style="color:var(--stack);">r1 (&amp;s 不可变借用) · 活跃于 L2 ~ L3</div>
+              <div class="bar-rail">
+                <div class="bar-seg" style="left:16%; width:32%; background:var(--stack);"></div>
+              </div>
+            </div>
+            <div class="nll-track">
+              <div style="color:var(--rust);">r2 (&amp;mut s 可变借用) · 活跃于 L4 ~ L6</div>
+              <div class="bar-rail">
+                <div class="bar-seg" style="left:54%; width:44%; background:var(--rust);"></div>
+              </div>
+            </div>
+            <div class="callout ok" style="margin-top:0;">
+              <strong>两段区间完全不重叠！</strong> 所以你可以放心地先读、用完后再拿 <code>&amp;mut</code> 改，无需刻意加多余的 <code>{ }</code> 代码块。
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="book-guide">
+      <h3>《Rust程序设计（第2版）》配套阅读指引</h3>
+      <ul>
+        <li><strong>必看章节</strong>：第 5 章（引用）中的 <strong>5.1 对值的引用</strong>、<strong>5.2 使用引用</strong>、<strong>5.4 共享与可变</strong>。</li>
+        <li><strong>书本亮点</strong>：第 5.4 节画了“共享访问树（冻结整棵子树）”和“可变访问树（独占整棵子树）”的对比图，非常直观！</li>
+      </ul>
+    </section>
+
+    <div id="footer-nav-mount"></div>
+  </main>
+
+  <script src="assets/common.js"></script>
+  <script>
+    RustViz.initPage("03");
+
+    // --- Playground 1: RWLock Sandbox ---
+    let refs = []; // { id, kind: 'imm' | 'mut', name }
+    let seq = 1;
+
+    function addRef(kind) {
+      if (refs.length >= 5) return;
+      const prefix = kind === "imm" ? "r" : "m";
+      refs.push({ id: seq++, kind, name: `${prefix}${refs.length + 1}` });
+      renderBorrow();
+    }
+
+    function renderBorrow() {
+      const immCount = refs.filter(r => r.kind === "imm").length;
+      const mutCount = refs.filter(r => r.kind === "mut").length;
+      const hasWW = mutCount > 1;
+      const hasRW = mutCount >= 1 && immCount >= 1;
+      const isErr = hasWW || hasRW;
+
+      const banner = document.getElementById("lock-banner");
+      banner.className = "lock-banner " + (isErr ? "err" : "ok");
+      document.getElementById("lock-counts").textContent = `读借用 &T: ${immCount} ｜ 写借用 &mut T: ${mutCount}`;
+
+      const stateText = document.getElementById("lock-state-text");
+      if (hasWW) {
+        stateText.textContent = "🔴 编译失败 (E0499)：同时存在多个可变借用（双重写锁冲突）";
+      } else if (hasRW) {
+        stateText.textContent = "🔴 编译失败 (E0502)：不可变借用与可变借用不能同时活跃（读写锁冲突）";
+      } else if (mutCount === 1) {
+        stateText.textContent = "🟠 独占写锁（Exclusive Mut）：唯一可写，原变量暂时冻结";
+      } else if (immCount > 0) {
+        stateText.textContent = `🔵 共享读锁（Shared Read × ${immCount}）：任意多读者安全并发读`;
+      } else {
+        stateText.textContent = "🟢 无活跃借用：所有者 state 拥有完整读写权限";
+      }
+
+      const pillsEl = document.getElementById("ref-pills");
+      if (refs.length === 0) {
+        pillsEl.innerHTML = `<span class="small muted">当前没有活跃引用，点击上方按钮添加 <code>&amp;state</code> 或 <code>&amp;mut state</code>。</span>`;
+      } else {
+        pillsEl.innerHTML = refs.map((r, idx) => {
+          let cls = r.kind === "imm" ? "imm" : "mut";
+          if (isErr && idx > 0) cls = "conflict";
+          const expr = r.kind === "imm" ? `&state` : `&mut state`;
+          return `<span class="ref-pill ${cls}">let ${r.name} = ${expr}; <button data-rm="${r.id}" title="移除">×</button></span>`;
+        }).join("");
+        pillsEl.querySelectorAll("button[data-rm]").forEach(btn => {
+          btn.addEventListener("click", () => {
+            refs = refs.filter(x => x.id !== Number(btn.dataset.rm));
+            renderBorrow();
+          });
+        });
+      }
+
+      // Generate Rust code
+      const lines = [{ t: `let mut state = String::from("hello");`, cls: "" }];
+      refs.forEach((r, idx) => {
+        const expr = r.kind === "imm" ? `&state` : `&mut state`;
+        let cls = "ok-line";
+        if (isErr && idx === refs.length - 1) cls = "err-line";
+        lines.push({ t: `let ${r.name} = ${expr};`, cls });
+      });
+      if (refs.length > 0) {
+        const names = refs.map(r => r.name).join(", ");
+        const fmts = refs.map(() => "{}").join(", ");
+        lines.push({ t: `println!("${fmts}", ${names}); // 所有引用在此处依然活跃`, cls: isErr ? "err-line" : "" });
+      }
+      document.getElementById("borrow-code").innerHTML = lines.map((l, i) =>
+        `<div class="code-line ${l.cls}"><span class="ln">${i + 1}</span><span>${l.t}</span></div>`
+      ).join("");
+
+      const comp = document.getElementById("borrow-compiler");
+      if (hasWW) {
+        comp.className = "compiler-box fail";
+        comp.textContent =
+`error[E0499]: cannot borrow \`state\` as mutable more than once at a time
+  --> src/main.rs
+   |
+   | 原因：同时持有两个 &mut 引用，可能导致别名写冲突（Aliasing + Mutation）或数据竞争。
+   | 修复：等第一个 &mut 引用用完后再创建第二个，或者重构拆分为不同字段的借用。`;
+      } else if (hasRW) {
+        comp.className = "compiler-box fail";
+        comp.textContent =
+`error[E0502]: cannot borrow \`state\` as mutable because it is also borrowed as immutable
+  --> src/main.rs
+   |
+   | 原因：读引用期望底层内存内容和地址绝对稳定；如果此时允许写引用修改/扩容，读引用可能立刻变成悬垂指针！
+   | 修复：确保所有 &state 读完不再使用后，再获取 &mut state。`;
+      } else {
+        comp.className = "compiler-box pass";
+        comp.textContent =
+`✓ cargo check passed! 0 errors, 0 warnings.
+  满足 Rust XOR 借用规则：
+  (任意多个 &T) XOR (至多一个 &mut T)
+  编译期已证明绝对不存在悬垂指针与数据竞争，运行时零锁开销！`;
+      }
+    }
+
+    document.getElementById("add-imm").addEventListener("click", () => addRef("imm"));
+    document.getElementById("add-mut").addEventListener("click", () => addRef("mut"));
+    document.getElementById("btn-clear-refs").addEventListener("click", () => { refs = []; renderBorrow(); });
+    document.getElementById("preset-ok-reads").addEventListener("click", () => {
+      refs = [{ id: 101, kind: "imm", name: "r1" }, { id: 102, kind: "imm", name: "r2" }, { id: 103, kind: "imm", name: "r3" }];
+      renderBorrow();
+    });
+    document.getElementById("preset-rw-err").addEventListener("click", () => {
+      refs = [{ id: 201, kind: "imm", name: "r1" }, { id: 202, kind: "mut", name: "m2" }];
+      renderBorrow();
+    });
+    document.getElementById("preset-ww-err").addEventListener("click", () => {
+      refs = [{ id: 301, kind: "mut", name: "m1" }, { id: 302, kind: "mut", name: "m2" }];
+      renderBorrow();
+    });
+    renderBorrow();
+
+    // --- Playground 2: Vec Realloc Dangling Pointer ---
+    const VEC_LINES = [
+      `let mut v = vec![10, 20]; // cap = 2`,
+      `let first: &i32 = &v[0];  // 不可变借用 v[0]`,
+      `v.push(30);               // 需要 &mut v，且会触发堆扩容！`,
+      `println!("{}", first);    // 如果编译放行，这里读的是已释放的野指针！`
+    ];
+    const VEC_STEPS = [
+      {
+        line: 0,
+        stack: `<div class="mem-slot highlight"><strong>v</strong>: Vec&lt;i32&gt; → ptr: <code>0x1000</code>, len: 2, cap: 2</div>`,
+        heap: `<div class="mem-slot highlight"><span class="addr-tag">0x1000</span> <code>[ 10, 20 ]</code> <span class="badge ok">有效</span></div>`,
+        explain: `<strong>Step 1：</strong><code>v</code> 在堆地址 <code>0x1000</code> 上分配了容量为 2 的数组 <code>[10, 20]</code>，目前已满。`
+      },
+      {
+        line: 1,
+        stack: `
+          <div class="mem-slot"><strong>v</strong>: Vec&lt;i32&gt; → ptr: <code>0x1000</code>, len: 2, cap: 2</div>
+          <div class="mem-slot highlight"><strong>first</strong>: &amp;i32 → 指向堆地址 <code>0x1000</code> (元素 10)</div>
+        `,
+        heap: `<div class="mem-slot highlight"><span class="addr-tag">0x1000</span> <code>[ 10 ← first, 20 ]</code></div>`,
+        explain: `<strong>Step 2：</strong><code>first</code> 是一个普通指针，直接记住了元素 <code>10</code> 的内存地址 <code>0x1000</code>。此时 <code>v</code> 处于<strong>共享读锁</strong>状态。`
+      },
+      {
+        line: 2,
+        stack: `
+          <div class="mem-slot highlight"><strong>v</strong>: Vec&lt;i32&gt; → ptr: <code>0x9000 ↗</code>, len: 3, cap: 4</div>
+          <div class="mem-slot" style="border-color:var(--danger);"><strong>first</strong>: &amp;i32 → 依然指着 <code>0x1000</code> <span class="dangling-badge">悬垂指针!</span></div>
+        `,
+        heap: `
+          <div class="mem-slot freed"><span class="addr-tag">0x1000</span> <code>[ 垃圾字节 / 已归还操作系统 ]</code> ❌ 已释放</div>
+          <div class="mem-slot highlight"><span class="addr-tag">0x9000</span> <code>[ 10, 20, 30, 空 ]</code> (新分配的扩容数组)</div>
+        `,
+        explain: `<strong>Step 3（假如没有借用检查器）：</strong><code>v.push(30)</code> 发现容量不够，于是申请新地址 <code>0x9000</code>，搬过去，并<strong>释放旧地址 <code>0x1000</code></strong>！可 <code>first</code> 浑然不知，仍指着死去的 <code>0x1000</code>！`
+      },
+      {
+        line: 3,
+        stack: `
+          <div class="mem-slot"><strong>v</strong> → <code>0x9000</code></div>
+          <div class="mem-slot" style="border-color:var(--danger); background:var(--danger-soft);"><strong>first</strong> → <code>0x1000</code> 💥 C/C++ 中会导致段错误或严重安全漏洞！</div>
+        `,
+        heap: `<div class="compiler-box fail">error[E0502]: cannot borrow \`v\` as mutable because it is also borrowed as immutable\n// Rust 编译器在第 3 行直接拦截！让你在写代码阶段就彻底杜绝 Use-After-Free。</div>`,
+        explain: `<strong>顿悟时刻：</strong>这就是为什么即使在<strong>单线程</strong>中，Rust 也绝不允许“一边持着不可变借用 <code>first</code>，一边拿可变借用 <code>v.push()</code> 修改容器”！`
+      }
+    ];
+
+    let vecIdx = 0;
+    function renderVecStep() {
+      const s = VEC_STEPS[vecIdx];
+      document.getElementById("vec-step-txt").textContent = `Step ${vecIdx + 1} / ${VEC_STEPS.length}`;
+      document.getElementById("vec-prev").disabled = vecIdx === 0;
+      document.getElementById("vec-next").disabled = vecIdx === VEC_STEPS.length - 1;
+      document.getElementById("vec-code").innerHTML = VEC_LINES.map((t, i) => {
+        const cls = i === s.line ? (vecIdx >= 2 ? "code-line err-line" : "code-line active") : "code-line";
+        return `<div class="${cls}"><span class="ln">${i + 1}</span><span>${t.replace(/</g, "&lt;")}</span></div>`;
+      }).join("");
+      document.getElementById("vec-stack").innerHTML = s.stack;
+      document.getElementById("vec-heap").innerHTML = s.heap;
+      const ex = document.getElementById("vec-explain");
+      ex.className = "callout " + (vecIdx >= 2 ? "danger" : "stack");
+      ex.innerHTML = s.explain;
+    }
+
+    document.getElementById("vec-prev").addEventListener("click", () => { if (vecIdx > 0) { vecIdx--; renderVecStep(); } });
+    document.getElementById("vec-next").addEventListener("click", () => { if (vecIdx < VEC_STEPS.length - 1) { vecIdx++; renderVecStep(); } });
+    document.getElementById("vec-reset").addEventListener("click", () => { vecIdx = 0; renderVecStep(); });
+    renderVecStep();
+  </script>
+</body>
+</html>

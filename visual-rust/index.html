@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rust 核心概念可视化 · 10年前端转型指南</title>
+  <link rel="stylesheet" href="assets/common.css" />
+  <style>
+    .hero {
+      background: radial-gradient(circle at 85% 15%, rgba(249, 115, 22, 0.16), transparent 45%),
+                  radial-gradient(circle at 10% 80%, rgba(56, 189, 248, 0.12), transparent 45%),
+                  var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px;
+      margin-bottom: 28px;
+    }
+    .hero h1 {
+      font-size: 32px;
+      margin-bottom: 10px;
+    }
+    .progress-wrap {
+      margin-top: 18px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .progress-bar-bg {
+      flex: 1;
+      min-width: 220px;
+      height: 10px;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .progress-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--rust), var(--ok));
+      transition: width 0.35s ease;
+    }
+    .phase-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin: 28px 0 14px;
+      flex-wrap: wrap;
+    }
+    .phase-header h2 {
+      margin: 0;
+      font-size: 18px;
+    }
+    .card-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 16px;
+    }
+    .concept-card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+      color: var(--text);
+    }
+    .concept-card:hover {
+      text-decoration: none;
+      transform: translateY(-2px);
+      border-color: var(--rust-border);
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4);
+    }
+    .concept-card.done-card {
+      border-color: var(--ok-border);
+    }
+    .card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .card-num {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--rust);
+      background: var(--rust-soft);
+      border: 1px solid var(--rust-border);
+      padding: 2px 8px;
+      border-radius: 6px;
+    }
+    .card-title {
+      font-size: 17px;
+      font-weight: 700;
+      margin: 0 0 8px;
+    }
+    .card-desc {
+      font-size: 13.5px;
+      color: var(--text-muted);
+      margin: 0 0 14px;
+    }
+    .card-analogy {
+      font-size: 12.5px;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      color: var(--text-muted);
+      margin-bottom: 14px;
+    }
+    .card-analogy strong {
+      color: var(--js);
+    }
+    .card-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: var(--text-dim);
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+    .reading-tips {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      margin-top: 16px;
+    }
+    @media (max-width: 860px) {
+      .reading-tips { grid-template-columns: 1fr; }
+    }
+    .tip-box {
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      font-size: 13.5px;
+    }
+    .tip-box h4 {
+      margin: 0 0 6px;
+      font-size: 14px;
+    }
+    .tip-box p {
+      margin: 0;
+      color: var(--text-muted);
+    }
+  </style>
+</head>
+<body>
+  <div id="top-nav-mount"></div>
+
+  <main class="container">
+    <section class="hero">
+      <div class="header-meta">
+        <span class="badge js">10年 JS / Node / Vue / React 视角</span>
+        <span class="badge rust">核心心智模型优先</span>
+        <span class="badge book">配套《Rust程序设计（第2版）》</span>
+      </div>
+      <h1>跳过基础语法，直击 Rust 8 大核心范式</h1>
+      <p class="subtitle">
+        你有 10 年前端与 Node 经验，<code>if / for / fn / async</code> 语法对你毫无门槛。真正决定能否写出地道 Rust 代码的，是<strong>摆脱 GC 后的内存模型、编译期读写锁（所有权/借用/生命周期）、代数类型系统、零成本抽象</strong>以及<strong>基于 Poll 状态机的异步模型</strong>。先玩交互图建立直觉，再精读对应书本章节，事半功倍。
+      </p>
+      <div class="progress-wrap">
+        <div class="progress-bar-bg">
+          <div class="progress-bar-fill" id="progress-fill"></div>
+        </div>
+        <span class="mono small" id="progress-text">已掌握 0 / 8 个核心概念</span>
+        <a class="btn primary" href="01-stack-heap-memory.html">从第 01 课开始 →</a>
+      </div>
+    </section>
+
+    <div class="phase-header">
+      <h2>第一阶段：内存与所有权铁三角（Rust 最硬核、最值钱的 4 课）</h2>
+      <span class="badge book">对应《Rust程序设计（第2版）》第 3 ~ 5 章</span>
+    </div>
+    <div class="card-grid" id="phase-1"></div>
+
+    <div class="phase-header">
+      <h2>第二阶段：类型系统与零成本抽象（为什么 Rust 既安全又快）</h2>
+      <span class="badge book">对应《Rust程序设计（第2版）》第 7、10、11、14、15 章</span>
+    </div>
+    <div class="card-grid" id="phase-2"></div>
+
+    <div class="phase-header">
+      <h2>第三阶段：并发与异步架构（从 Node Event Loop 到 Tokio）</h2>
+      <span class="badge book">对应《Rust程序设计（第2版）》第 19 ~ 20 章</span>
+    </div>
+    <div class="card-grid" id="phase-3"></div>
+
+    <section class="book-guide">
+      <h3>如何配合你手边的《Rust程序设计（第2版）》（O'Reilly 螃蟹书）高效阅读？</h3>
+      <div class="reading-tips">
+        <div class="tip-box">
+          <h4 style="color: var(--rust);">1. 重点精读（逐字细看）</h4>
+          <p><strong>第 3、4、5、10、11、14、15、19、20 章</strong>。尤其是第 4、5 章的内存结构手绘图，本书是全网讲内存布局最透彻的一本。建议先跑一遍这里的交互动画，再翻书印证细节。</p>
+        </div>
+        <div class="tip-box">
+          <h4 style="color: var(--stack);">2. 快速扫读（查漏即可）</h4>
+          <p><strong>第 1、2、6、7、8、9 章</strong>。对 10 年工程师来说，表达式、模块、结构体、基本错误处理概念都很熟悉，只需注意 Rust 与 JS/TS 的差异（如 <code>Result</code> + <code>?</code>、<code>Cell/RefCell</code>）。</p>
+        </div>
+        <div class="tip-box">
+          <h4 style="color: var(--heap);">3. 按需当字典查</h4>
+          <p><strong>第 12、13、16、17、18、21~23 章</strong>（运算符重载、实用 Trait、集合、字符串细节、IO、宏与 unsafe）。等你开始写实际 API Server / CLI 项目遇到需求时再翻对应章节。</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="assets/common.js"></script>
+  <script>
+    RustViz.initPage(null);
+
+    const CARDS = [
+      {
+        phase: 1, id: "01", file: "01-stack-heap-memory.html",
+        title: "栈、堆与内存布局（告别 GC）",
+        desc: "单步追踪变量在栈帧和堆上的实时分配与 RAII 自动释放，看懂 String / Vec / &str 的胖指针三元组。",
+        analogy: "V8 堆对象 + GC 停顿 vs Rust 确定性栈帧 + Drop",
+        book: "第 3 章 · 基本类型"
+      },
+      {
+        phase: 1, id: "02", file: "02-ownership-move-copy.html",
+        title: "所有权、Move 与 Copy",
+        desc: "可视化对比 JS 引用共享与 Rust 所有权转移，交互体验《Rust程序设计》经典「所有权树」与 Rc 引用计数。",
+        analogy: "JS 浅拷贝共享引用坑 vs Rust 唯一所有者 Move",
+        book: "第 4 章 · 所有权与移动"
+      },
+      {
+        phase: 1, id: "03", file: "03-borrowing-references.html",
+        title: "借用与引用（编译期读写锁）",
+        desc: "在 Borrow Checker 沙盒中亲手组合 &T 与 &mut T，并用动画看懂 Vec 扩容为什么会造成悬垂指针。",
+        analogy: "React Immutable / Immer 约定 vs 编译期 RWLock",
+        book: "第 5 章 · 引用"
+      },
+      {
+        phase: 1, id: "04", file: "04-lifetimes.html",
+        title: "生命周期 'a（区间交集证明）",
+        desc: "拖动作用域滑块，用几何区间直观破除「生命周期会延长存活时间」的误解，秒懂 longest<'a>。",
+        analogy: "JS 闭包靠 GC 强行续命 vs 编译期引用有效期证明",
+        book: "第 5 章 · 引用的安全性"
+      },
+      {
+        phase: 2, id: "05", file: "05-enums-option-result.html",
+        title: "ADT 枚举、Option 与 Result",
+        desc: "透视 Tagged Union 字节布局与空指针优化，在「铁路导向编程」动画中体验 ? 运算符如何替代 try/catch。",
+        analogy: "TS 联合类型 + null/throw vs 零开销 Enum + Result",
+        book: "第 7、10 章 · 错误与枚举"
+      },
+      {
+        phase: 2, id: "06", file: "06-traits-generics-dispatch.html",
+        title: "Trait、单态化与 dyn 胖指针",
+        desc: "对比编译期泛型单态化代码展开与运行时 dyn Trait 的 16 字节胖指针 + vtable 虚表查找。",
+        analogy: "TS Interface + JS 原型链 vs 静态/动态分发自由选",
+        book: "第 11 章 · 特型与泛型"
+      },
+      {
+        phase: 2, id: "07", file: "07-closures-iterators.html",
+        title: "闭包 Fn 体系与零成本迭代器",
+        desc: "切换闭包操作实时推导编译器生成的匿名结构体；对比 JS map/filter 中间数组与 Rust 惰性拉取流水线。",
+        analogy: "JS 闭包堆分配 + 链式数组拷 vs 匿名 Struct + 零分配融合",
+        book: "第 14、15 章 · 闭包与迭代器"
+      },
+      {
+        phase: 3, id: "08", file: "08-concurrency-async.html",
+        title: "Send/Sync 与 Future 状态机",
+        desc: "双栏步进对比 JS Promise (Eager Push) 与 Rust Future (Lazy Poll 状态机)，附 Send/Sync 线程安全矩阵。",
+        analogy: "Node 单线程 Event Loop + Promise vs 多线程 + Tokio Poll",
+        book: "第 19、20 章 · 并发与异步"
+      }
+    ];
+
+    const progress = RustViz.getProgress();
+    let doneCount = 0;
+
+    CARDS.forEach((c) => {
+      const done = !!progress[c.id];
+      if (done) doneCount++;
+      const mount = document.getElementById("phase-" + c.phase);
+      const a = document.createElement("a");
+      a.className = "concept-card" + (done ? " done-card" : "");
+      a.href = c.file;
+      a.innerHTML = `
+        <div>
+          <div class="card-top">
+            <span class="card-num">CORE ${c.id}</span>
+            <span class="badge ${done ? "ok" : "book"}">${done ? "✓ 已掌握" : c.book}</span>
+          </div>
+          <h3 class="card-title">${c.title}</h3>
+          <p class="card-desc">${c.desc}</p>
+          <div class="card-analogy"><strong>前端映射：</strong>${c.analogy}</div>
+        </div>
+        <div class="card-footer">
+          <span>${c.book}</span>
+          <span style="color: var(--rust); font-weight: 600;">进入交互可视化 →</span>
+        </div>
+      `;
+      mount.appendChild(a);
+    });
+
+    const pct = Math.round((doneCount / CARDS.length) * 100);
+    document.getElementById("progress-fill").style.width = pct + "%";
+    document.getElementById("progress-text").textContent = `已掌握 ${doneCount} / ${CARDS.length} 个核心概念 (${pct}%)`;
+  </script>
+</body>
+</html>

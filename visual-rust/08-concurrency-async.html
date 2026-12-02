@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>08 Send/Sync 与 Rust 异步 Future 状态机 · Rust 核心概念可视化</title>
+  <link rel="stylesheet" href="assets/common.css" />
+  <style>
+    .async-stage {
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .actor-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin: 12px 0;
+    }
+    @media (max-width: 780px) {
+      .actor-row { grid-template-columns: 1fr; }
+    }
+    .actor-box {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      text-align: center;
+      font-size: 12.5px;
+      transition: all 0.25s ease;
+    }
+    .actor-box.active {
+      border-color: var(--rust);
+      background: var(--rust-soft);
+      box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.22);
+    }
+    .actor-box.active-ok {
+      border-color: var(--ok);
+      background: var(--ok-soft);
+    }
+    .actor-box.active-stack {
+      border-color: var(--stack);
+      background: var(--stack-soft);
+    }
+    .sm-states {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+    }
+    .sm-pill {
+      flex: 1;
+      min-width: 110px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      text-align: center;
+      opacity: 0.45;
+    }
+    .sm-pill.current {
+      opacity: 1;
+      border-color: var(--violet);
+      background: var(--violet-soft);
+      color: var(--violet);
+      font-weight: 700;
+    }
+    .type-cards {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .matrix-res {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    @media (max-width: 720px) {
+      .matrix-res { grid-template-columns: 1fr; }
+    }
+    .trait-verdict {
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+    }
+    .trait-verdict.yes { border-color: var(--ok-border); }
+    .trait-verdict.no { border-color: var(--danger-border); }
+  </style>
+</head>
+<body>
+  <div id="top-nav-mount"></div>
+
+  <main class="container">
+    <header class="page-header">
+      <div class="header-meta">
+        <span class="badge rust">CORE 08</span>
+        <span class="badge book">《Rust程序设计（第2版）》第 19、20 章 · 并发与异步</span>
+        <span class="badge stack">Node Event Loop → Tokio</span>
+      </div>
+      <h1>无畏并发（<code>Send / Sync</code>）与 Rust 异步模型（<code>Future / Poll</code>）</h1>
+      <p class="subtitle">
+        Node.js 工程师对 <code>async / await</code> 烂熟于心，但 Rust 的 <code>async</code> 底层哲学截然相反！JS Promise 是<strong>主动推进（Eager Push）</strong>，而 Rust Future 是<strong>零开销惰性状态机（Lazy Pull）</strong>；再加上多线程编译期防数据竞争的 <code>Send / Sync</code>，这正是 Rust 统治高性能 API 网关与推理服务的杀手锏。
+      </p>
+    </header>
+
+    <section class="mental-bridge">
+      <div class="bridge-card js-side">
+        <div class="bridge-title">Node.js：单线程 Event Loop + Eager Promise</div>
+        <p>
+          调用 <code>const p = fetch(url)</code> 的瞬间，网络请求<strong>已经发出去在跑了</strong>（不 await 也在跑）；libuv 完成后把回调推入微任务队列。天然单线程免数据竞争，但 CPU 密集型任务会阻塞整个事件循环。
+        </p>
+      </div>
+      <div class="bridge-card rust-side">
+        <div class="bridge-title">Rust：多线程编译期防竞争 + Lazy Poll 状态机</div>
+        <p>
+          调用 <code>let fut = fetch(url)</code> <strong>什么都不会发生</strong>！编译器把 <code>async fn</code> 重写成一个 <code>enum</code> 状态机；必须交给运行时（如 <strong>Tokio</strong>）不断 <code>poll()</code> 驱动，没就绪就挂起并注册 <code>Waker</code>，零回调堆分配！
+        </p>
+      </div>
+    </section>
+
+    <!-- Playground 1: JS Promise vs Rust Future Poll State Machine -->
+    <section class="section">
+      <h2 class="section-title">交互实验 1：JS Promise (Push) vs Rust Future (Poll 状态机) 双栏步进</h2>
+      <div class="panel">
+        <div class="controls">
+          <button class="btn" id="as-prev">← 上一步</button>
+          <button class="btn primary" id="as-next">下一步推进 →</button>
+          <button class="btn" id="as-reset">↺ 重置</button>
+          <span class="mono small muted" id="as-step-lbl" style="margin-left:auto;">Step 1 / 5</span>
+        </div>
+
+        <div class="grid-2">
+          <!-- JS Column -->
+          <div class="async-stage" style="border-top:3px solid var(--js);">
+            <div style="display:flex; justify-content:space-between; margin-bottom:10px;">
+              <strong style="color:var(--js);">JavaScript / Node.js (Eager Push)</strong>
+              <span class="badge js" id="js-as-badge">Pending</span>
+            </div>
+            <div class="code-box" id="js-as-code" style="margin-bottom:10px;"></div>
+            <div class="callout" id="js-as-note" style="margin-top:0;"></div>
+          </div>
+
+          <!-- Rust Column -->
+          <div class="async-stage" style="border-top:3px solid var(--rust);">
+            <div style="display:flex; justify-content:space-between; margin-bottom:10px;">
+              <strong style="color:var(--rust);">Rust + Tokio (Lazy Poll 状态机)</strong>
+              <span class="badge rust" id="rs-as-badge">未启动</span>
+            </div>
+
+            <div class="small muted">编译器生成的匿名 Future 状态机：</div>
+            <div class="sm-states" id="rs-sm">
+              <div class="sm-pill" id="sm-0">State::Start</div>
+              <div class="sm-pill" id="sm-1">State::WaitingIO</div>
+              <div class="sm-pill" id="sm-2">State::Done</div>
+            </div>
+
+            <div class="actor-row">
+              <div class="actor-box" id="act-exec">
+                <strong>Executor (Tokio)</strong><br />
+                <span class="small muted">多线程任务调度器</span>
+              </div>
+              <div class="actor-box" id="act-fut">
+                <strong>Future::poll()</strong><br />
+                <span class="small muted">推进状态机一步</span>
+              </div>
+              <div class="actor-box" id="act-react">
+                <strong>Reactor (epoll/kqueue)</strong><br />
+                <span class="small muted">监听 OS Socket + Waker</span>
+              </div>
+            </div>
+
+            <div class="callout rust" id="rs-as-note" style="margin-top:0;"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Playground 2: Send / Sync Interactive Matrix -->
+    <section class="section">
+      <h2 class="section-title">交互实验 2：<code>Send</code> 与 <code>Sync</code> 无畏并发矩阵（为什么跨线程必须 <code>Arc&lt;Mutex&lt;T&gt;&gt;</code>？）</h2>
+      <div class="panel">
+        <p class="small muted" style="margin-top:0;">
+          Rust 没有自带“线程安全魔法”，而是靠两个编译期标记 Trait 把数据竞争彻底拦在门外：<br />
+          • <code><strong>Send</strong></code>：允许把该类型的<strong>所有权</strong>跨线程转移（Move 到另一个线程）。<br />
+          • <code><strong>Sync</strong></code>：允许把该类型的<strong>不可变引用 <code>&amp;T</code></strong> 同时给多个线程共享读（等价于 <code>&amp;T: Send</code>）。
+        </p>
+
+        <div class="type-cards" id="ss-btns">
+          <button class="btn active" data-t="string">String / Vec&lt;T&gt;</button>
+          <button class="btn" data-t="rc">Rc&lt;T&gt; (单线程引用计数)</button>
+          <button class="btn" data-t="arc">Arc&lt;T&gt; (原子引用计数)</button>
+          <button class="btn" data-t="refcell">RefCell&lt;T&gt; (单线程内部可变)</button>
+          <button class="btn" data-t="mutex">Mutex&lt;T&gt; (互斥锁)</button>
+          <button class="btn" data-t="arcmutex">✨ Arc&lt;Mutex&lt;T&gt;&gt;</button>
+        </div>
+
+        <div class="matrix-res" id="ss-verdicts"></div>
+        <div class="compiler-box pass" id="ss-code"></div>
+      </div>
+    </section>
+
+    <!-- Summary table -->
+    <section class="section">
+      <h2 class="section-title">Node.js → Rust (Tokio) 服务端概念一一对照</h2>
+      <div class="panel" style="padding:8px 16px;">
+        <table class="cmp-table">
+          <thead>
+            <tr>
+              <th>Node.js / Express / Fastify</th>
+              <th>Rust / Tokio / Axum</th>
+              <th>核心差异</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>内置 libuv Event Loop</td>
+              <td><code>#[tokio::main]</code>（运行时可插拔）</td>
+              <td>Rust 标准库只定义 <code>Future</code> trait，不捆绑运行时，可跑在嵌入式甚至无 OS 环境</td>
+            </tr>
+            <tr>
+              <td><code>Promise.all([a(), b()])</code></td>
+              <td><code>tokio::join!(a(), b())</code></td>
+              <td>在同一任务内并发轮询多个 Future，零额外线程开销</td>
+            </tr>
+            <tr>
+              <td><code>Promise.race([a(), timeout()])</code></td>
+              <td><code>tokio::select! { ... }</code></td>
+              <td>谁先就绪就处理谁，<strong>另一个 Future 直接被 drop 自动取消</strong>（原生支持 Cancel！）</td>
+            </tr>
+            <tr>
+              <td>丢一个后台异步任务（忘记 await）</td>
+              <td><code>tokio::spawn(async move { ... })</code></td>
+              <td>Rust 不 spawn/await 就绝不会执行；spawn 要求 <code>'static + Send</code> 以便多线程工作窃取调度</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="book-guide">
+      <h3>《Rust程序设计（第2版）》配套阅读指引</h3>
+      <ul>
+        <li><strong>必看章节</strong>：第 19 章（并发：19.1 fork-join、19.2 通道 Channel、19.3 共享可变状态 <code>Arc&lt;Mutex&gt;</code> 与 <code>Send/Sync</code>）与第 20 章（异步编程：20.1 从同步到异步、20.2 async/await 原理与 Executor/Waker 实现）。</li>
+        <li><strong>恭喜完成 8 大核心范式！</strong> 现在你已经具备读懂《Rust程序设计（第2版）》全书和上手 Axum / Tokio 项目的核心心智地图。接下来最好的巩固方式就是写一个小项目（比如把一个 Node CLI 或轻量 HTTP 代理用 Rust 重写一遍）！</li>
+      </ul>
+    </section>
+
+    <div id="footer-nav-mount"></div>
+  </main>
+
+  <script src="assets/common.js"></script>
+  <script>
+    RustViz.initPage("08");
+
+    // --- Playground 1: JS Promise vs Rust Future ---
+    const ASYNC_STEPS = [
+      {
+        jsBadge: "已立刻发出请求!",
+        jsLine: 0,
+        jsNote: `<strong>Step 1（创建阶段）：</strong>调用 <code>const p = fetchUser()</code> 的瞬间，HTTP 请求<strong>已经发往网卡</strong>了！哪怕后面永远不写 <code>await p</code>，它也会继续跑完并触发网络 IO。`,
+        rsBadge: "惰性未启动 (0 开销)",
+        sm: 0,
+        actors: { exec: "", fut: "active-stack", react: "" },
+        rsNote: `<strong>Step 1（创建阶段）：</strong>调用 <code>let fut = fetch_user();</code> 仅仅是在栈上构造了一个 <code>State::Start</code> 状态机结构体，<strong>一行代码都没执行，连 socket 都没打开！</strong>`
+      },
+      {
+        jsBadge: "等待 libuv 回调",
+        jsLine: 1,
+        jsNote: `<strong>Step 2（遇到 await）：</strong>主线程挂起当前 async 函数，把剩余逻辑打包成一个微任务回调挂载到 Promise 上，然后让出控制权去处理其他事件。`,
+        rsBadge: "第 1 次 poll → Pending",
+        sm: 1,
+        actors: { exec: "active", fut: "active", react: "active-stack" },
+        rsNote: `<strong>Step 2（Tokio 首次 poll）：</strong>当你 <code>.await</code> 或 <code>tokio::spawn(fut)</code> 时，Executor 才调用 <code>fut.poll(cx)</code>！状态机发起非阻塞读，发现数据还没到，向 Reactor 注册 <code>Waker</code>，切到 <code>State::WaitingIO</code> 并返回 <code>Poll::Pending</code>，线程立刻去跑别的任务！`
+      },
+      {
+        jsBadge: "OS 数据到达 → 入微任务队",
+        jsLine: 1,
+        jsNote: `<strong>Step 3（IO 完成）：</strong>网卡收到响应字节，libuv 把 <code>resolve(data)</code> 推入 V8 微任务队列，等待当前调用栈清空。`,
+        rsBadge: "epoll 就绪 → waker.wake()",
+        sm: 1,
+        actors: { exec: "", fut: "", react: "active-ok" },
+        rsNote: `<strong>Step 3（IO 完成，Reactor 唤醒）：</strong>操作系统 epoll/kqueue 通知 Tokio Reactor 字节就绪。Reactor 调用当初注册的 <code>waker.wake()</code>，把该任务重新放回 Executor 的就绪队列！（期间任务完全不占任何 CPU，也不消耗 OS 线程栈！）`
+      },
+      {
+        jsBadge: "微任务恢复执行",
+        jsLine: 2,
+        jsNote: `<strong>Step 4（恢复执行）：</strong>Event Loop 取出微任务，恢复 async 函数并把结果赋给 <code>user</code>。`,
+        rsBadge: "第 2 次 poll → Ready(user)",
+        sm: 2,
+        actors: { exec: "active", fut: "active-ok", react: "" },
+        rsNote: `<strong>Step 4（再次 poll 完成）：</strong>Executor 再次调用 <code>fut.poll(cx)</code>，状态机直接从 <code>State::WaitingIO</code> 恢复，读走字节，切到 <code>State::Done</code> 并返回 <code>Poll::Ready(user)</code>！`
+      },
+      {
+        jsBadge: "Promise 取消困难",
+        jsLine: 2,
+        jsNote: `<strong>Step 5（取消对比）：</strong>JS Promise 一旦发出就很难取消（需要手动一路透传 <code>AbortController</code>）。`,
+        rsBadge: "Drop 即取消 (原生优雅)",
+        sm: 2,
+        actors: { exec: "active-ok", fut: "active-ok", react: "" },
+        rsNote: `<strong>Step 5（Rust 独门绝技：Drop 即取消！）：</strong>因为 Rust Future 是被动的，只要超时或不再需要它，直接 <code>drop(fut)</code> 停止再 <code>poll()</code>，整个异步链路（包括内层 socket）瞬间自动清理释放！`
+      }
+    ];
+
+    const JS_AS_LINES = [
+      `const p = fetchUser();   // ⚡ 立刻发出网络请求 (Eager)`,
+      `const user = await p;    // 挂载 .then 回调，等待 Event Loop`,
+      `console.log(user.name);  // 微任务恢复执行`
+    ];
+
+    let asIdx = 0;
+    function renderAsyncStep() {
+      const s = ASYNC_STEPS[asIdx];
+      document.getElementById("as-step-lbl").textContent = `Step ${asIdx + 1} / ${ASYNC_STEPS.length}`;
+      document.getElementById("as-prev").disabled = asIdx === 0;
+      document.getElementById("as-next").disabled = asIdx === ASYNC_STEPS.length - 1;
+
+      document.getElementById("js-as-badge").textContent = s.jsBadge;
+      document.getElementById("js-as-code").innerHTML = JS_AS_LINES.map((l, i) =>
+        `<div class="code-line ${i === s.jsLine ? "active" : ""}"><span class="ln">${i + 1}</span><span>${l}</span></div>`
+      ).join("");
+      document.getElementById("js-as-note").innerHTML = s.jsNote;
+
+      document.getElementById("rs-as-badge").textContent = s.rsBadge;
+      [0, 1, 2].forEach(i => {
+        document.getElementById("sm-" + i).className = "sm-pill" + (i === s.sm ? " current" : "");
+      });
+      document.getElementById("act-exec").className = "actor-box " + s.actors.exec;
+      document.getElementById("act-fut").className = "actor-box " + s.actors.fut;
+      document.getElementById("act-react").className = "actor-box " + s.actors.react;
+      document.getElementById("rs-as-note").innerHTML = s.rsNote;
+    }
+
+    document.getElementById("as-prev").addEventListener("click", () => { if (asIdx > 0) { asIdx--; renderAsyncStep(); } });
+    document.getElementById("as-next").addEventListener("click", () => { if (asIdx < ASYNC_STEPS.length - 1) { asIdx++; renderAsyncStep(); } });
+    document.getElementById("as-reset").addEventListener("click", () => { asIdx = 0; renderAsyncStep(); });
+    renderAsyncStep();
+
+    // --- Playground 2: Send / Sync Matrix ---
+    const SS_DATA = {
+      string: {
+        send: true, sync: true,
+        sendReason: "拥有独占堆内存，可以把所有权完整 Move 给另一个线程，原线程立刻失效，毫无竞争。",
+        syncReason: "只读引用 &String 不能修改内容，多线程同时只读绝对安全。",
+        pass: true,
+        code: `let s = String::from("hello");\nstd::thread::spawn(move || println!("{}", s)); // ✅ Send，编译通过！`
+      },
+      rc: {
+        send: false, sync: false,
+        sendReason: "Rc 内部引用计数用的是普通非原子整数 (count += 1)。如果克隆后发给另一线程，两个线程同时改计数会导致内存泄漏或 Double Free！",
+        syncReason: "拿到 &Rc 可以调用 .clone() 修改非原子计数器，因此也不是 Sync。",
+        pass: false,
+        code: `let rc = std::rc::Rc::new(42);\nstd::thread::spawn(move || println!("{}", rc));\n// ❌ error[E0277]: \`Rc<i32>\` cannot be sent between threads safely\n// help: 换成线程安全版 Arc<i32>！`
+      },
+      arc: {
+        send: true, sync: true,
+        sendReason: "Arc (Atomic Reference Counted) 使用 CPU 原子指令 (fetch_add/fetch_sub) 维护引用计数，跨线程安全！",
+        syncReason: "只要内部 T 也是 Send + Sync，多线程共享 &Arc<T> 完全安全（只读共享配置最常用！）。",
+        pass: true,
+        code: `let cfg = std::sync::Arc::new(AppConfig::load());\nlet cfg2 = Arc::clone(&cfg);\nstd::thread::spawn(move || use_cfg(&cfg2)); // ✅ 多线程零拷贝共享只读配置！`
+      },
+      refcell: {
+        send: true, sync: false,
+        sendReason: "如果连同所有权整体 Move 给唯一的新线程（不共享），RefCell 本身是 Send。",
+        syncReason: "RefCell 在运行时用普通整数检查借用，没有加锁！多线程同时借用会导致数据竞争，因此绝不是 Sync！",
+        pass: false,
+        code: `let cell = std::sync::Arc::new(std::cell::RefCell::new(0));\n// ❌ 试图把 Arc<RefCell<i32>> 发给多线程会直接被编译器拦截！\n// error[E0277]: \`RefCell<i32>\` cannot be shared between threads safely`
+      },
+      mutex: {
+        send: true, sync: true,
+        sendReason: "Mutex<T> 可以跨线程转移所有权。",
+        syncReason: "✨ 魔法所在：Mutex 强制所有读写必须先 .lock() 拿互斥锁，因此哪怕 T 本身不支持并发读，Mutex<T> 也是 Sync！",
+        pass: true,
+        code: `// 注意：单独的 Mutex<T> 只有一个所有者，多个线程无法同时拥有它。\n// 想让多个线程共同持有同一把锁，必须套一层 Arc！→ 点击右侧 Arc<Mutex<T>>`
+      },
+      arcmutex: {
+        send: true, sync: true,
+        sendReason: "Arc 负责“多所有权安全跨线程分发”，Mutex 负责“运行时互斥安全修改”——Rust 并发黄金搭档！",
+        syncReason: "完全满足 Send + Sync。而且与 C++/Go 不同，Rust 的 Mutex 直接把数据关在锁里面，绝不可能忘记加锁就偷改数据！",
+        pass: true,
+        code: `let counter = Arc::new(Mutex::new(0));\nlet c1 = Arc::clone(&counter);\nstd::thread::spawn(move || {\n    let mut num = c1.lock().unwrap(); // 必须拿锁才能拿到 &mut i32\n    *num += 1;\n}); // 离开作用域自动解锁 Drop，永不死锁忘解锁！`
+      }
+    };
+
+    function renderSS(key) {
+      const d = SS_DATA[key];
+      document.getElementById("ss-verdicts").innerHTML = `
+        <div class="trait-verdict ${d.send ? "yes" : "no"}">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <strong class="mono">Send（可跨线程 Move 所有权）</strong>
+            <span class="badge ${d.send ? "ok" : "danger"}">${d.send ? "✓ 实现 Send" : "✗ 非 Send"}</span>
+          </div>
+          <p class="small muted" style="margin:0;">${d.sendReason}</p>
+        </div>
+        <div class="trait-verdict ${d.sync ? "yes" : "no"}">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <strong class="mono">Sync（可多线程共享 &amp;T 引用）</strong>
+            <span class="badge ${d.sync ? "ok" : "danger"}">${d.sync ? "✓ 实现 Sync" : "✗ 非 Sync"}</span>
+          </div>
+          <p class="small muted" style="margin:0;">${d.syncReason}</p>
+        </div>
+      `;
+      const box = document.getElementById("ss-code");
+      box.className = "compiler-box " + (d.pass ? "pass" : "fail");
+      box.textContent = d.code;
+    }
+
+    document.querySelectorAll("#ss-btns .btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#ss-btns .btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        renderSS(btn.dataset.t);
+      });
+    });
+    renderSS("string");
+  </script>
+</body>
+</html>

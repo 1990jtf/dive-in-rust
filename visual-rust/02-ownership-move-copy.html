@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>02 所有权、Move 与 Copy · Rust 核心概念可视化</title>
+  <link rel="stylesheet" href="assets/common.css" />
+  <style>
+    .tree-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 18px;
+      padding: 16px 8px;
+    }
+    .tree-level {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+      justify-content: center;
+      width: 100%;
+    }
+    .tree-node {
+      background: var(--bg-card);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      min-width: 170px;
+      text-align: center;
+      transition: all 0.3s ease;
+    }
+    .tree-node.root { border-color: var(--stack); background: var(--stack-soft); }
+    .tree-node.mid { border-color: var(--heap); background: var(--heap-soft); }
+    .tree-node.leaf { border-color: var(--rust-border); background: var(--rust-soft); }
+    .tree-node.dropping {
+      border-color: var(--danger);
+      background: var(--danger-soft);
+      transform: scale(0.95);
+      opacity: 0.4;
+      text-decoration: line-through;
+    }
+    .arrow-down {
+      color: var(--text-dim);
+      font-family: var(--font-mono);
+      font-size: 13px;
+    }
+    .rc-counter {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      background: var(--violet-soft);
+      border: 2px solid var(--violet);
+      color: var(--violet);
+      font-family: var(--font-mono);
+      font-size: 22px;
+      font-weight: 800;
+    }
+    .rc-handles {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
+    .rc-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--bg-card);
+      border: 1px solid var(--stack-border);
+      color: var(--stack);
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+    }
+    .rc-chip button {
+      background: var(--danger-soft);
+      border: 1px solid var(--danger-border);
+      color: var(--danger);
+      border-radius: 5px;
+      padding: 2px 6px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div id="top-nav-mount"></div>
+
+  <main class="container">
+    <header class="page-header">
+      <div class="header-meta">
+        <span class="badge rust">CORE 02</span>
+        <span class="badge book">《Rust程序设计（第2版）》第 4 章 · 所有权与移动</span>
+        <span class="badge danger">消灭 Double Free</span>
+      </div>
+      <h1>所有权、Move 与 Copy：为什么赋值后旧变量就“废了”？</h1>
+      <p class="subtitle">
+        这是前端转 Rust 碰到的第一个“文化冲击”：写下 <code>let b = a;</code> 之后再打印 <code>a</code>，编译器竟然报错 <code>use of moved value</code>！理解它背后的内存原因，所有权瞬间就通了。
+      </p>
+    </header>
+
+    <section class="mental-bridge">
+      <div class="bridge-card js-side">
+        <div class="bridge-title">JS：赋值 = 浅拷贝引用（共享同一份堆数据）</div>
+        <p>
+          在 JS 里 <code>const b = a; b.push(4);</code> 会顺带把 <code>a</code> 也改掉！所以写 React/Vue 状态时我们不得不小心翼翼地 <code>{ ...obj }</code> 或用 <code>structuredClone</code>。内存何时释放交给 GC 计数/扫描。
+        </p>
+      </div>
+      <div class="bridge-card rust-side">
+        <div class="bridge-title">Rust：每个值在任意时刻只能有 1 个所有者</div>
+        <p>
+          如果没有 GC，让 <code>a</code> 和 <code>b</code> 同时拥有同一块堆内存，离开作用域时就会释放两次（<strong>Double Free 崩溃</strong>）。Rust 的解法简单粗暴且零开销：<strong>赋值默认转移所有权（Move），旧变量立刻失效</strong>。
+        </p>
+      </div>
+    </section>
+
+    <!-- Playground 1: JS vs Move vs Clone vs Copy -->
+    <section class="section">
+      <h2 class="section-title">交互实验 1：同一行赋值 <code>b = a</code> 的 4 种世界观</h2>
+      <div class="panel">
+        <div class="tab-group" id="mode-tabs" style="margin-bottom:16px;">
+          <button class="tab-btn active" data-mode="js">JS 引用共享</button>
+          <button class="tab-btn" data-mode="move">Rust Move（默认）</button>
+          <button class="tab-btn" data-mode="clone">Rust .clone() 深拷贝</button>
+          <button class="tab-btn" data-mode="copy">Rust Copy（i32 等标量）</button>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <div class="small muted" style="margin-bottom:8px; font-weight:600;">代码与后续访问</div>
+            <div class="code-box" id="mode-code"></div>
+            <div class="compiler-box" id="mode-compiler" style="margin-top:12px;"></div>
+          </div>
+
+          <div>
+            <div class="mem-zone stack-zone" style="min-height:110px; margin-bottom:12px;">
+              <div class="mem-zone-header"><span>Stack 栈变量</span><span id="stack-note"></span></div>
+              <div id="mode-stack"></div>
+            </div>
+            <div class="mem-zone heap-zone" style="min-height:110px;">
+              <div class="mem-zone-header"><span>Heap 堆内存</span><span id="heap-note"></span></div>
+              <div id="mode-heap"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="callout rust" id="mode-explain"></div>
+      </div>
+    </section>
+
+    <!-- Playground 2: Ownership Tree (Programming Rust Chapter 4 classic!) -->
+    <section class="section">
+      <h2 class="section-title">交互实验 2：《Rust程序设计》经典「所有权树」与级联释放</h2>
+      <div class="panel">
+        <p class="small muted" style="margin-top:0;">
+          书本第 4 章用一棵严格的树来描述 Rust 内存：<strong>父节点拥有子节点，没有环，没有共享父节点</strong>。点击按钮观察 <code>composers</code> 离开作用域时如何干净利落地整棵树释放：
+        </p>
+        <div class="controls">
+          <button class="btn primary" id="btn-drop-tree">触发 drop(composers) 级联释放</button>
+          <button class="btn" id="btn-reset-tree">↺ 重建所有权树</button>
+          <span class="small muted" id="tree-status">当前状态：所有权树存活中（共 1 个 Vec 堆块 + 2 个 String 堆块）</span>
+        </div>
+
+        <div class="tree-wrap">
+          <div class="tree-node root" id="tn-root">
+            <strong>栈变量 composers</strong><br />
+            <span class="small muted">Vec&lt;Person&gt; (ptr, len:2, cap:2)</span>
+          </div>
+          <div class="arrow-down">↓ 唯一拥有堆数组 buffer</div>
+          <div class="tree-level">
+            <div class="tree-node mid" id="tn-p0">
+              <strong>buffer[0]: Person</strong><br />
+              <span class="small muted">name: String | birth: 1525</span>
+            </div>
+            <div class="tree-node mid" id="tn-p1">
+              <strong>buffer[1]: Person</strong><br />
+              <span class="small muted">name: String | birth: 1920</span>
+            </div>
+          </div>
+          <div class="arrow-down">↓ 每个 Person 唯一拥有自己的 String 堆字节</div>
+          <div class="tree-level">
+            <div class="tree-node leaf" id="tn-s0">
+              <strong>Heap @ 0x3010</strong><br />
+              <code>"Palestrina"</code>
+            </div>
+            <div class="tree-node leaf" id="tn-s1">
+              <strong>Heap @ 0x3090</strong><br />
+              <code>"Lully"</code>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Playground 3: Rc<T> escape hatch -->
+    <section class="section">
+      <h2 class="section-title">交互实验 3：真的需要多个“所有者”怎么办？—— <code>Rc&lt;T&gt;</code> 引用计数</h2>
+      <div class="panel">
+        <p class="small muted" style="margin-top:0;">
+          就像前端的 DOM 树或配置对象需要被多个组件共享一样，Rust 提供了显式的引用计数指针 <code>Rc&lt;T&gt;</code>（多线程版叫 <code>Arc&lt;T&gt;</code>）。注意：<code>Rc::clone(&amp;cfg)</code> <strong>不拷贝数据，只把计数 +1</strong>，且默认<strong>只读不可变</strong>！
+        </p>
+        <div class="controls">
+          <button class="btn primary" id="btn-rc-clone">+ Rc::clone(&amp;config) 新增共享者</button>
+          <button class="btn" id="btn-rc-reset">↺ 重置</button>
+        </div>
+
+        <div class="grid-2" style="align-items:center;">
+          <div class="mem-zone stack-zone" style="min-height:130px;">
+            <div class="mem-zone-header"><span>Stack 上的 Rc 指针句柄</span><span>点击 × 模拟离开作用域 drop</span></div>
+            <div class="rc-handles" id="rc-handles"></div>
+          </div>
+          <div class="mem-zone heap-zone" style="min-height:130px;">
+            <div class="mem-zone-header"><span>Heap 上的共享数据</span><span id="rc-heap-status">存活</span></div>
+            <div style="display:flex; align-items:center; gap:18px; padding:8px 0;">
+              <div class="rc-counter" id="rc-count">1</div>
+              <div>
+                <div class="mono" style="font-weight:700; color:var(--heap);" id="rc-data-box">Config { theme: "dark", port: 8080 }</div>
+                <div class="small muted" id="rc-explain">strong_count = 1。只有当引用计数归零时，这块堆内存才会被立刻释放。</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="book-guide">
+      <h3>《Rust程序设计（第2版）》配套阅读指引</h3>
+      <ul>
+        <li><strong>必看章节</strong>：第 4 章全章（4.1 所有权、4.2 移动、4.3 Copy 类型、4.4 Rc 与 Arc）。</li>
+        <li><strong>前端避坑提醒</strong>：函数传参 <code>foo(s)</code> 也会发生 Move！如果你只是想让函数“看一下” <code>s</code>，不要传值，而是用下一课的<strong>引用借用 <code>foo(&amp;s)</code></strong>。</li>
+      </ul>
+    </section>
+
+    <div id="footer-nav-mount"></div>
+  </main>
+
+  <script src="assets/common.js"></script>
+  <script>
+    RustViz.initPage("02");
+
+    const MODES = {
+      js: {
+        lines: [
+          { t: `const a = ["Vue", "React"];`, cls: "" },
+          { t: `const b = a; // 仅拷贝引用地址`, cls: "active" },
+          { t: `b.push("Rust");`, cls: "" },
+          { t: `console.log(a); // ["Vue", "React", "Rust"] 😱`, cls: "ok-line" }
+        ],
+        compilerCls: "pass",
+        compilerMsg: `// JS 运行时正常通过，但存在隐式共享可变状态风险\n// a 和 b 指向同一个 V8 堆数组，改 b 会意外污染 a！`,
+        stackNote: "2 个变量共享 1 个地址",
+        heapNote: "GC 追踪引用，无人引用时回收",
+        stack: [
+          `<div class="mem-slot highlight"><strong>a</strong> → <span style="color:var(--heap);">0x5010</span></div>`,
+          `<div class="mem-slot highlight"><strong>b</strong> → <span style="color:var(--heap);">0x5010</span></div>`
+        ],
+        heap: `<div class="mem-slot highlight"><span class="addr-tag">0x5010</span> <code>["Vue", "React", "Rust"]</code> <span class="badge js">共享可变</span></div>`,
+        explain: `<strong>JS 视角：</strong>写 React/Redux 十年你一定踩过这个坑——因为 <code>a</code> 和 <code>b</code> 指向同一份堆内存，任何地方的 mutate 都可能引发幽灵 Bug。`
+      },
+      move: {
+        lines: [
+          { t: `let a = String::from("Rust");`, cls: "" },
+          { t: `let b = a; // 所有权从 a 移动 (Move) 到 b！`, cls: "active" },
+          { t: `println!("{}", b); // ✅ 合法，b 是唯一所有者`, cls: "ok-line" },
+          { t: `println!("{}", a); // ❌ 编译错误！a 已失效`, cls: "err-line" }
+        ],
+        compilerCls: "fail",
+        compilerMsg: `error[E0382]: borrow of moved value: \`a\`\n  --> src/main.rs:4:20\n   |\n 1 | let a = String::from("Rust");\n   |     - move occurs because \`a\` has type \`String\`, which does not implement \`Copy\`\n 2 | let b = a;\n   |         - value moved here\n 4 | println!("{}", a);\n   |                ^ value borrowed here after move`,
+        stackNote: "仅拷贝 24B 指针，a 标记为未初始化",
+        heapNote: "堆字节完全没动（O(1) 零拷贝！）",
+        stack: [
+          `<div class="mem-slot moved"><strong>a</strong> (ptr: 0x7f10, len: 4, cap: 4) — 已失效 Moved</div>`,
+          `<div class="mem-slot highlight"><strong>b</strong> (ptr: 0x7f10, len: 4, cap: 4) — <span class="badge ok">唯一所有者</span></div>`
+        ],
+        heap: `<div class="mem-slot highlight"><span class="addr-tag">0x7f10</span> <code>"Rust"</code>（由 <strong>b</strong> 独占，离开作用域时只 free 一次）</div>`,
+        explain: `<strong>关键顿悟：</strong>Move <strong>非常便宜</strong>！它并没有拷贝堆上的大字符串，只是在栈上把 24 字节搬给 <code>b</code>，然后在编译期把 <code>a</code> 划掉，从而完美避免 Double Free。`
+      },
+      clone: {
+        lines: [
+          { t: `let a = String::from("Rust");`, cls: "" },
+          { t: `let b = a.clone(); // 显式深拷贝堆内存`, cls: "active" },
+          { t: `println!("{}", b); // ✅ 合法`, cls: "ok-line" },
+          { t: `println!("{}", a); // ✅ 依然合法！各自独立`, cls: "ok-line" }
+        ],
+        compilerCls: "pass",
+        compilerMsg: `✓ Compiling ok!\n// Rust 哲学：深拷贝开销昂贵，必须由开发者显式写出 .clone()，绝不偷偷发生。`,
+        stackNote: "2 个独立句柄",
+        heapNote: "2 块独立堆内存",
+        stack: [
+          `<div class="mem-slot highlight"><strong>a</strong> (ptr: 0x7f10, len: 4)</div>`,
+          `<div class="mem-slot highlight"><strong>b</strong> (ptr: 0x8b40, len: 4)</div>`
+        ],
+        heap: `
+          <div class="mem-slot"><span class="addr-tag">0x7f10</span> <code>"Rust"</code> (属于 a)</div>
+          <div class="mem-slot highlight"><span class="addr-tag">0x8b40</span> <code>"Rust"</code> (属于 b，独立拷贝)</div>
+        `,
+        explain: `<strong>前端映射：</strong>类似显式调用 <code>structuredClone(a)</code>。刚学 Rust 时如果卡在借用检查上，先用 <code>.clone()</code> 跑通逻辑完全不丢人，熟悉后再优化为零拷贝借用！`
+      },
+      copy: {
+        lines: [
+          { t: `let a: i32 = 100;`, cls: "" },
+          { t: `let b = a; // i32 实现了 Copy Trait，直接按位复制`, cls: "active" },
+          { t: `println!("{}", b); // ✅ 100`, cls: "ok-line" },
+          { t: `println!("{}", a); // ✅ 100，仍然有效！`, cls: "ok-line" }
+        ],
+        compilerCls: "pass",
+        compilerMsg: `✓ Compiling ok!\n// 整数、浮点、bool、char、不可变引用 &T 以及只包含 Copy 字段的元组默认都是 Copy 类型。`,
+        stackNote: "纯栈上按位复制（4 bytes）",
+        heapNote: "无堆内存，不存在 Double Free",
+        stack: [
+          `<div class="mem-slot highlight"><strong>a</strong>: i32 = <strong>100</strong></div>`,
+          `<div class="mem-slot highlight"><strong>b</strong>: i32 = <strong>100</strong></div>`
+        ],
+        heap: `<div class="small muted" style="padding:12px;">（纯栈值，不占用堆内存）</div>`,
+        explain: `<strong>规则记忆：</strong>任何不需要在 <code>Drop</code> 时释放外部资源（堆内存/文件句柄）的轻量纯值类型，都可以实现 <code>Copy</code>，赋值直接复制字节，旧变量不会失效。`
+      }
+    };
+
+    function renderMode(m) {
+      const cfg = MODES[m];
+      document.getElementById("mode-code").innerHTML = cfg.lines.map((l, i) =>
+        `<div class="code-line ${l.cls}"><span class="ln">${i + 1}</span><span>${l.t.replace(/</g, "&lt;")}</span></div>`
+      ).join("");
+      const cb = document.getElementById("mode-compiler");
+      cb.className = "compiler-box " + cfg.compilerCls;
+      cb.textContent = cfg.compilerMsg;
+      document.getElementById("stack-note").textContent = cfg.stackNote;
+      document.getElementById("heap-note").textContent = cfg.heapNote;
+      document.getElementById("mode-stack").innerHTML = cfg.stack.join("");
+      document.getElementById("mode-heap").innerHTML = cfg.heap;
+      document.getElementById("mode-explain").innerHTML = cfg.explain;
+    }
+
+    document.querySelectorAll("#mode-tabs .tab-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        document.querySelectorAll("#mode-tabs .tab-btn").forEach(x => x.classList.remove("active"));
+        b.classList.add("active");
+        renderMode(b.dataset.mode);
+      });
+    });
+    renderMode("js");
+
+    // --- Playground 2: Ownership Tree Cascade Drop ---
+    let treeTimers = [];
+    const treeIds = ["tn-s0", "tn-s1", "tn-p0", "tn-p1", "tn-root"];
+
+    function resetTree() {
+      treeTimers.forEach(clearTimeout);
+      treeTimers = [];
+      treeIds.forEach(id => document.getElementById(id).classList.remove("dropping"));
+      document.getElementById("tree-status").textContent = "当前状态：所有权树存活中（共 1 个 Vec 堆块 + 2 个 String 堆块）";
+    }
+
+    document.getElementById("btn-drop-tree").addEventListener("click", () => {
+      resetTree();
+      document.getElementById("tree-status").textContent = "正在释放：1) 先释放叶子 String 堆字节...";
+      treeTimers.push(setTimeout(() => {
+        document.getElementById("tn-s0").classList.add("dropping");
+        document.getElementById("tn-s1").classList.add("dropping");
+      }, 250));
+      treeTimers.push(setTimeout(() => {
+        document.getElementById("tree-status").textContent = "正在释放：2) 再释放 Vec 的 Person 堆数组 buffer...";
+        document.getElementById("tn-p0").classList.add("dropping");
+        document.getElementById("tn-p1").classList.add("dropping");
+      }, 950));
+      treeTimers.push(setTimeout(() => {
+        document.getElementById("tn-root").classList.add("dropping");
+        document.getElementById("tree-status").textContent = "✓ 释放完毕！3) 栈变量出栈，整棵树零泄漏、零 GC 扫描。";
+      }, 1650));
+    });
+    document.getElementById("btn-reset-tree").addEventListener("click", resetTree);
+
+    // --- Playground 3: Rc<T> Reference Counting ---
+    let rcIdSeq = 2;
+    let rcList = [{ id: 1, name: "config" }];
+
+    function renderRc() {
+      const mount = document.getElementById("rc-handles");
+      const count = rcList.length;
+      document.getElementById("rc-count").textContent = count;
+
+      if (count === 0) {
+        mount.innerHTML = `<span class="small muted">所有 Rc 指针均已离开作用域（点击重置重新创建）</span>`;
+        document.getElementById("rc-heap-status").textContent = "已释放 (Freed)";
+        document.getElementById("rc-data-box").style.textDecoration = "line-through";
+        document.getElementById("rc-data-box").style.color = "var(--danger)";
+        document.getElementById("rc-explain").textContent = "strong_count 归零！Config 堆内存已立即自动释放。";
+        return;
+      }
+
+      document.getElementById("rc-heap-status").textContent = "存活 (只读共享)";
+      document.getElementById("rc-data-box").style.textDecoration = "none";
+      document.getElementById("rc-data-box").style.color = "var(--heap)";
+      document.getElementById("rc-explain").textContent = `当前有 ${count} 个共享所有者指向同一份堆数据。点击任意句柄的 × 模拟它离开作用域。`;
+
+      mount.innerHTML = rcList.map((item) => `
+        <span class="rc-chip">
+          <span>${item.name}</span>
+          <button data-drop="${item.id}" title="离开作用域 drop">drop ×</button>
+        </span>
+      `).join("");
+
+      mount.querySelectorAll("button[data-drop]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const id = Number(btn.dataset.drop);
+          rcList = rcList.filter(x => x.id !== id);
+          renderRc();
+        });
+      });
+    }
+
+    document.getElementById("btn-rc-clone").addEventListener("click", () => {
+      if (rcList.length === 0) {
+        rcList = [{ id: 1, name: "config" }];
+        rcIdSeq = 2;
+      } else if (rcList.length < 6) {
+        rcList.push({ id: rcIdSeq, name: `clone_${rcIdSeq - 1}` });
+        rcIdSeq++;
+      }
+      renderRc();
+    });
+
+    document.getElementById("btn-rc-reset").addEventListener("click", () => {
+      rcList = [{ id: 1, name: "config" }];
+      rcIdSeq = 2;
+      renderRc();
+    });
+    renderRc();
+  </script>
+</body>
+</html>
